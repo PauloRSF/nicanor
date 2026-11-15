@@ -54,6 +54,7 @@ const MAX_MEDIA_SIZE_BYTES = {
 	image: 4 * 1024 * 1024,
 	gif: 8 * 1024 * 1024,
 	video: 16 * 1024 * 1024,
+	ptv: 16 * 1024 * 1024,
 	document: 8 * 1024 * 1024,
 };
 
@@ -91,6 +92,7 @@ function getMessageContextInfo(message: proto.IMessage): proto.IContextInfo | un
 		message.extendedTextMessage?.contextInfo ??
 		message.imageMessage?.contextInfo ??
 		message.videoMessage?.contextInfo ??
+		message.ptvMessage?.contextInfo ??
 		message.documentMessage?.contextInfo ??
 		message.stickerMessage?.contextInfo
 	);
@@ -126,7 +128,7 @@ async function downloadMediaToBuffer(
 		| proto.Message.IImageMessage
 		| proto.Message.IVideoMessage
 		| proto.Message.IDocumentMessage,
-	type: "sticker" | "image" | "gif" | "video" | "document",
+	type: "sticker" | "image" | "gif" | "video" | "ptv" | "document",
 ): Promise<Buffer> {
 	const stream = await downloadContentFromMessage(message, type);
 
@@ -167,6 +169,11 @@ async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedi
 
 	if (message.videoMessage) {
 		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.videoMessage, "video") };
+	}
+
+	// Video notes (PTV) use a separate proto field but decrypt/convert like video.
+	if (message.ptvMessage) {
+		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.ptvMessage, "ptv") };
 	}
 
 	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) {
@@ -268,12 +275,17 @@ export async function createWhatsAppClient({
 
 		const message = extractMessageContent(raw) ?? raw;
 		const text = message.conversation ?? message.extendedTextMessage?.text;
-		const caption = message.imageMessage?.caption ?? message.videoMessage?.caption ?? message.documentMessage?.caption;
+		const caption =
+			message.imageMessage?.caption ??
+			message.videoMessage?.caption ??
+			message.ptvMessage?.caption ??
+			message.documentMessage?.caption;
 
 		return (
 			!!message.stickerMessage ||
 			!!message.imageMessage ||
 			!!message.videoMessage ||
+			!!message.ptvMessage ||
 			(!!message.documentMessage && isGifDocumentFile(message.documentMessage)) ||
 			!!text ||
 			!!caption
