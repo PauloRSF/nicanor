@@ -266,15 +266,15 @@ export async function init(): Promise<void> {
 		}
 	});
 
-	client.onVideoMessage(async ({ jid, socket, videoBytes, isGroup, sourceMessage }) => {
+	client.onVideoMessage(async ({ jid, socket, videoBytes, circular, isGroup, sourceMessage }) => {
 		const context = buildContext(socket, jid, isGroup, sourceMessage);
 
 		context.logger
 			.child({ class: "message-events" })
-			.info({ videoByteLength: videoBytes.length, isGroup }, "Received video message");
+			.info({ videoByteLength: videoBytes.length, circular, isGroup }, "Received video message");
 
 		try {
-			await saveVideoToSticker({ ...context, video: videoBytes });
+			await saveVideoToSticker({ ...context, video: videoBytes, circular });
 		} catch (error) {
 			logger.error(error, "Error processing video message");
 			await context.sendText("Não consegui converter este vídeo para figurinha.");

@@ -81,7 +81,11 @@ export async function saveImageAsSticker({
 }
 
 type SaveGifAsStickerParams = WithRequired<
-	Omit<CommandParams<Context>, "args"> & { gifInputExt?: "mp4" | "gif" },
+	Omit<CommandParams<Context>, "args"> & {
+		gifInputExt?: "mp4" | "gif";
+		/** Center-crop + circular alpha (video notes / PTV). */
+		circular?: boolean;
+	},
 	"gif"
 >;
 
@@ -91,6 +95,7 @@ export async function saveGifAsSticker({
 	isGroup,
 	gif,
 	gifInputExt = "mp4",
+	circular = false,
 	sendText,
 	sendSticker,
 }: SaveGifAsStickerParams): Promise<void> {
@@ -98,7 +103,7 @@ export async function saveGifAsSticker({
 		await sendText("Mídia recebida, vou converter para figurinha... Isso pode levar alguns segundos.");
 	}
 
-	const stickerBytes = await gifToSticker(userId, gif, gifInputExt);
+	const stickerBytes = await gifToSticker(userId, gif, gifInputExt, circular ? "cover-circle" : "contain");
 
 	const sticker = await new UnsavedSticker({
 		userId,
@@ -265,12 +270,15 @@ export async function sendRawLastSticker({
 	});
 }
 
-type SaveVideoToStickerParams = WithRequired<Omit<CommandParams<Context>, "args">, "video">;
+type SaveVideoToStickerParams = WithRequired<
+	Omit<CommandParams<Context>, "args"> & { circular?: boolean },
+	"video"
+>;
 
 const ONE_MB_IN_BYTES = 1024 * 1024;
 
 export async function saveVideoToSticker(context: SaveVideoToStickerParams): Promise<void> {
-	const { logger, video: videoBytes, sendText } = context;
+	const { logger, video: videoBytes, sendText, circular = false } = context;
 
 	if (videoBytes.length === 0 || videoBytes.length > ONE_MB_IN_BYTES * 5) {
 		logger.warn({ videoByteLength: videoBytes.length }, "Video too large for animated sticker conversion");
@@ -280,5 +288,5 @@ export async function saveVideoToSticker(context: SaveVideoToStickerParams): Pro
 		return;
 	}
 
-	await saveGifAsSticker({ ...context, gif: videoBytes, gifInputExt: "mp4" });
+	await saveGifAsSticker({ ...context, gif: videoBytes, gifInputExt: "mp4", circular });
 }

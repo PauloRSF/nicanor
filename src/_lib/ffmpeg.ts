@@ -7,6 +7,8 @@ if (!ffmpegPath) {
 	throw new Error("Bundled ffmpeg binary path is unavailable (ffmpeg-static)");
 }
 
+export type AnimatedWebpFit = "contain" | "cover-circle";
+
 type GetAnimatedWebpOptionsParams = {
 	inputPath: string;
 	outputPath: string;
@@ -15,6 +17,8 @@ type GetAnimatedWebpOptionsParams = {
 	size: number;
 	compressionLevel?: number;
 	crThreshold?: number;
+	/** contain: letterbox into a transparent square. cover-circle: center-crop square, fill, circular alpha. */
+	fit?: AnimatedWebpFit;
 };
 
 export function getAnimatedWebpOptions({
@@ -25,19 +29,30 @@ export function getAnimatedWebpOptions({
 	size,
 	compressionLevel = 4,
 	crThreshold,
+	fit = "contain",
 }: GetAnimatedWebpOptionsParams) {
-	// Contain in size×size at maximum scale: factor = min(size/iw, size/ih) (may upscale small sources),
-	// then transparent pad to a square so clients don't stretch non-square frames.
-	const scaleContain = `scale=iw*min(${size}/iw\\,${size}/ih):ih*min(${size}/iw\\,${size}/ih):flags=lanczos+accurate_rnd+full_chroma_int`;
-	const padSquare = `pad=w=${size}:h=${size}:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0`;
-
 	const filterGraphParts = ["setpts=PTS-STARTPTS"];
 
 	if (maxFps !== undefined) {
 		filterGraphParts.push(`fps=${maxFps}:round=down`);
 	}
 
-	filterGraphParts.push(scaleContain, "format=bgra", padSquare);
+	if (fit === "cover-circle") {
+		// Video notes: crop to the largest centered square, scale to fill, mask to a circle.
+		const cropSquare = "crop=min(iw\\,ih):min(iw\\,ih)";
+		const scaleFill = `scale=${size}:${size}:flags=lanczos+accurate_rnd+full_chroma_int`;
+		const circularAlpha =
+			"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(hypot(X-W/2\\,Y-H/2)\\,min(W\\,H)/2)\\,255\\,0)'";
+
+		filterGraphParts.push(cropSquare, scaleFill, circularAlpha, "format=bgra");
+	} else {
+		// Contain in size×size at maximum scale: factor = min(size/iw, size/ih) (may upscale small sources),
+		// then transparent pad to a square so clients don't stretch non-square frames.
+		const scaleContain = `scale=iw*min(${size}/iw\\,${size}/ih):ih*min(${size}/iw\\,${size}/ih):flags=lanczos+accurate_rnd+full_chroma_int`;
+		const padSquare = `pad=w=${size}:h=${size}:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0`;
+
+		filterGraphParts.push(scaleContain, "format=bgra", padSquare);
+	}
 
 	const filterGraph = filterGraphParts.join(",");
 
