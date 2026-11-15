@@ -2,6 +2,7 @@ import sharp from "sharp";
 
 import { convertAnimatedStickerToGifPlayback } from "../../gifs/conversion.js";
 import { convertGifToWebp } from "../../gifs/pool.js";
+import type { AnimatedWebpFit } from "../ffmpeg.js";
 import { logger } from "../logger.js";
 
 export const STICKER_SIZE = 512;
@@ -26,12 +27,20 @@ export async function imageToSticker(imageBytes: Buffer): Promise<Buffer> {
 		.toBuffer();
 }
 
-export async function gifToSticker(userId: string, gifBytes: Buffer, inputExt: "mp4" | "gif" = "mp4"): Promise<Buffer> {
-	logger.info({ userId, inputExt, gifByteLength: gifBytes.length }, "Queued animation sticker conversion");
+export async function gifToSticker(
+	userId: string,
+	gifBytes: Buffer,
+	inputExt: "mp4" | "gif" = "mp4",
+	fit: AnimatedWebpFit = "contain",
+): Promise<Buffer> {
+	logger.info({ userId, inputExt, fit, gifByteLength: gifBytes.length }, "Queued animation sticker conversion");
 
-	const stickerBytes = await convertGifToWebp(userId, gifBytes, inputExt);
+	const stickerBytes = await convertGifToWebp(userId, gifBytes, inputExt, fit);
 
-	logger.info({ userId, inputExt, stickerByteLength: stickerBytes.length }, "Animation sticker conversion finished");
+	logger.info(
+		{ userId, inputExt, fit, stickerByteLength: stickerBytes.length },
+		"Animation sticker conversion finished",
+	);
 
 	return stickerBytes;
 }

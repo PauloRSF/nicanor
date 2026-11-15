@@ -33,7 +33,7 @@ type GifMessageEvent = MessageContext & {
 	gifBytes: Buffer;
 	gifInputExt: "mp4" | "gif";
 };
-type VideoMessageEvent = MessageContext & { videoBytes: Buffer };
+type VideoMessageEvent = MessageContext & { videoBytes: Buffer; circular?: boolean };
 
 type MessageEventHandler<T> = (event: T) => void | Promise<void>;
 
@@ -150,7 +150,7 @@ async function downloadMediaToBuffer(
 type DownloadedMedia =
 	| { kind: "image"; imageBytes: Buffer }
 	| { kind: "gif"; gifBytes: Buffer; gifInputExt: "mp4" | "gif" }
-	| { kind: "video"; videoBytes: Buffer };
+	| { kind: "video"; videoBytes: Buffer; circular?: boolean };
 
 async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedia | null> {
 	const message = extractMessageContent(raw) ?? raw;
@@ -171,9 +171,13 @@ async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedi
 		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.videoMessage, "video") };
 	}
 
-	// Video notes (PTV) use a separate proto field but decrypt/convert like video.
+	// Video notes (PTV): same bytes as video, but crop/mask to a filled circle for stickers.
 	if (message.ptvMessage) {
-		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.ptvMessage, "ptv") };
+		return {
+			kind: "video",
+			videoBytes: await downloadMediaToBuffer(message.ptvMessage, "ptv"),
+			circular: true,
+		};
 	}
 
 	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) {
@@ -344,7 +348,9 @@ export async function createWhatsAppClient({
 					return;
 				}
 
-				await Promise.resolve(onVideo?.({ ...base, videoBytes: media.videoBytes }));
+				await Promise.resolve(
+					onVideo?.({ ...base, videoBytes: media.videoBytes, circular: media.circular }),
+				);
 			}
 
 			const directMedia = await downloadMessageMedia(message);

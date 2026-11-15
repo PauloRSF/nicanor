@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import sharp from "sharp";
 
-import { ffmpegPath, getAnimatedWebpOptions, getGifToMp4Options } from "../_lib/ffmpeg.js";
+import { type AnimatedWebpFit, ffmpegPath, getAnimatedWebpOptions, getGifToMp4Options } from "../_lib/ffmpeg.js";
 import { logger as rootLogger } from "../_lib/logger.js";
 
 const execFileAsync = promisify(execFile);
@@ -50,6 +50,7 @@ export type ConvertAnimationJob = {
 	userId: string;
 	gifBytes: Buffer;
 	inputExt: "mp4" | "gif";
+	fit?: AnimatedWebpFit;
 };
 
 export async function convertAnimationToSticker(job: ConvertAnimationJob): Promise<Buffer> {
@@ -58,7 +59,7 @@ export async function convertAnimationToSticker(job: ConvertAnimationJob): Promi
 		class: "gif-conversion",
 	});
 
-	const { userId, gifBytes, inputExt } = job;
+	const { userId, gifBytes, inputExt, fit = "contain" } = job;
 	const filesPrefix = `${userId}-${Date.now()}`;
 	const workDir = await mkdtemp(join(tmpdir(), "nicanor-gif-"));
 
@@ -77,6 +78,7 @@ export async function convertAnimationToSticker(job: ConvertAnimationJob): Promi
 				quality: attempt.quality,
 				compressionLevel: attempt.compressionLevel,
 				crThreshold: attempt.crThreshold,
+				fit,
 			});
 
 			try {
@@ -93,6 +95,7 @@ export async function convertAnimationToSticker(job: ConvertAnimationJob): Promi
 							quality: attempt.quality,
 							size: attempt.size,
 							maxFps: attempt.maxFps,
+							fit,
 						},
 						"Animated sticker encoded successfully",
 					);
@@ -105,6 +108,7 @@ export async function convertAnimationToSticker(job: ConvertAnimationJob): Promi
 						quality: attempt.quality,
 						size: attempt.size,
 						maxFps: attempt.maxFps,
+						fit,
 					},
 					"Animated sticker encoded successfully, but it's too large",
 				);

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { Piscina } from "piscina";
 
+import type { AnimatedWebpFit } from "../_lib/ffmpeg.js";
 import { logger } from "../_lib/logger.js";
 import type { ConvertAnimationJob } from "./conversion.js";
 
@@ -27,7 +28,12 @@ function workerEntryFile(): string {
 
 let pool: Piscina<ConvertAnimationJob, Uint8Array> | null = null;
 
-export async function convertGifToWebp(userId: string, gifBytes: Buffer, inputExt: "mp4" | "gif"): Promise<Buffer> {
+export async function convertGifToWebp(
+	userId: string,
+	gifBytes: Buffer,
+	inputExt: "mp4" | "gif",
+	fit: AnimatedWebpFit = "contain",
+): Promise<Buffer> {
 	if (!pool) {
 		throw new Error("GIF conversion worker pool not initialized");
 	}
@@ -36,6 +42,7 @@ export async function convertGifToWebp(userId: string, gifBytes: Buffer, inputEx
 		userId,
 		gifBytes: Buffer.from(gifBytes),
 		inputExt,
+		fit,
 	});
 
 	return Buffer.from(result);
