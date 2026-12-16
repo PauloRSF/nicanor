@@ -1,9 +1,18 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
 import sharp from "sharp";
 
 import { convertAnimatedStickerToGifPlayback } from "../../gifs/conversion.js";
 import { convertGifToWebp } from "../../gifs/pool.js";
 import type { AnimatedWebpFit } from "../ffmpeg.js";
+import { ffmpegPath, getExtractStickerSoundOptions } from "../ffmpeg.js";
 import { logger } from "../logger.js";
+
+const execFileAsync = promisify(execFile);
 
 export const STICKER_SIZE = 512;
 
@@ -25,6 +34,35 @@ export async function imageToSticker(imageBytes: Buffer): Promise<Buffer> {
 		})
 		.webp()
 		.toBuffer();
+}
+
+/**
+ * Extract Ogg Opus sound for a sticker from video bytes.
+ * Returns null when the source has no usable audio track.
+ */
+export async function extractStickerSound(videoBytes: Buffer): Promise<Buffer | null> {
+	const workDir = await mkdtemp(join(tmpdir(), "nicanor-sticker-sound-"));
+	const inputPath = join(workDir, "input.mp4");
+	const outputPath = join(workDir, "sound.ogg");
+
+	try {
+		await writeFile(inputPath, videoBytes);
+
+		await execFileAsync(ffmpegPath, getExtractStickerSoundOptions({ inputPath, outputPath }), {
+			maxBuffer: 2 * 1024 * 1024,
+		});
+
+		const audio = await readFile(outputPath);
+		if (!audio.length) return null;
+
+		logger.info({ audioByteLength: audio.length }, "Extracted sticker sound from video");
+		return audio;
+	} catch (error) {
+		logger.info({ err: error }, "No sticker sound extracted from video");
+		return null;
+	} finally {
+		await rm(workDir, { recursive: true, force: true });
+	}
 }
 
 export async function gifToSticker(

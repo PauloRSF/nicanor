@@ -27,7 +27,11 @@ export type MessageContext = {
 };
 
 type TextMessageEvent = MessageContext & { text: string };
-type StickerMessageEvent = MessageContext & { stickerBytes: Buffer };
+type StickerMessageEvent = MessageContext & {
+	stickerBytes: Buffer;
+	/** Optional Opus audio attached to the sticker. */
+	audioBytes?: Buffer;
+};
 type ImageMessageEvent = MessageContext & { imageBytes: Buffer };
 type GifMessageEvent = MessageContext & {
 	gifBytes: Buffer;
@@ -56,6 +60,7 @@ const MAX_MEDIA_SIZE_BYTES = {
 	video: 16 * 1024 * 1024,
 	ptv: 16 * 1024 * 1024,
 	document: 8 * 1024 * 1024,
+	audio: 1 * 1024 * 1024,
 };
 
 function isGroupJid(jid: string): boolean {
@@ -127,8 +132,9 @@ async function downloadMediaToBuffer(
 		| proto.Message.IStickerMessage
 		| proto.Message.IImageMessage
 		| proto.Message.IVideoMessage
-		| proto.Message.IDocumentMessage,
-	type: "sticker" | "image" | "gif" | "video" | "ptv" | "document",
+		| proto.Message.IDocumentMessage
+		| proto.Message.IAudioMessage,
+	type: "sticker" | "image" | "gif" | "video" | "ptv" | "document" | "audio",
 ): Promise<Buffer> {
 	const stream = await downloadContentFromMessage(message, type);
 
@@ -310,13 +316,15 @@ export async function createWhatsAppClient({
 			// Never turn view-once / one-time media into stickers.
 			if (isViewOnceWaMessage(msg)) return;
 
+			// extractMessageContent unwraps audioStickerMessage into stickerMessage (+ optional audioMessage).
 			const message = extractMessageContent(msg.message) ?? msg.message;
 			const contextInfo = getMessageContextInfo(message);
 			const isGroup = isGroupJid(jid);
 			const mentionedBot = isBotMentioned(socket, contextInfo?.mentionedJid);
+			const isStickerLike = Boolean(message.stickerMessage);
 
 			// Stickers stay DM-only. Everything else: DMs always, groups only when @mentioned.
-			if (message.stickerMessage) {
+			if (isStickerLike) {
 				if (isGroup) return;
 			} else if (isGroup && !mentionedBot) {
 				return;
@@ -332,8 +340,11 @@ export async function createWhatsAppClient({
 
 			if (message.stickerMessage) {
 				const stickerBytes = await downloadMediaToBuffer(message.stickerMessage, "sticker");
+				const audioBytes = message.stickerMessage.audioMessage
+					? await downloadMediaToBuffer(message.stickerMessage.audioMessage, "audio")
+					: undefined;
 
-				await Promise.resolve(onSticker?.({ ...base, stickerBytes }));
+				await Promise.resolve(onSticker?.({ ...base, stickerBytes, audioBytes }));
 				return;
 			}
 
@@ -348,9 +359,7 @@ export async function createWhatsAppClient({
 					return;
 				}
 
-				await Promise.resolve(
-					onVideo?.({ ...base, videoBytes: media.videoBytes, circular: media.circular }),
-				);
+				await Promise.resolve(onVideo?.({ ...base, videoBytes: media.videoBytes, circular: media.circular }));
 			}
 
 			const directMedia = await downloadMessageMedia(message);

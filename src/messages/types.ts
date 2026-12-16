@@ -8,8 +8,11 @@ export type Context = {
 	image?: Buffer;
 	gif?: Buffer;
 	video?: Buffer;
+	/** Optional Opus audio attached to an incoming sticker. */
+	audio?: Buffer;
 	sendText: (text: string) => Promise<void>;
-	sendSticker: (bytes: Buffer) => Promise<void>;
+	/** Send a sticker; pass audio to attach sound when available. */
+	sendSticker: (bytes: Buffer, audio?: Buffer) => Promise<void>;
 	sendImage: (bytes: Buffer) => Promise<void>;
 	sendGif: (bytes: Buffer) => Promise<void>;
 	sendVideo: (bytes: Buffer) => Promise<void>;
