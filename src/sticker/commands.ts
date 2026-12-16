@@ -1,5 +1,11 @@
 import type { CommandParams } from "../_lib/command-router.js";
-import { gifToSticker, imageToSticker, isAnimatedSticker, stickerToGifPlayback } from "../_lib/whatsapp/media.js";
+import {
+	extractStickerSound,
+	gifToSticker,
+	imageToSticker,
+	isAnimatedSticker,
+	stickerToGifPlayback,
+} from "../_lib/whatsapp/media.js";
 import type { Context } from "../messages/types.js";
 import { isStickerTaggingEnabled } from "../user-settings/index.js";
 import { Sticker, UnsavedSticker } from "./index.js";
@@ -8,26 +14,34 @@ const TAG_PROMPT = "Use *!tag (ou !t) tag1 tag2 ...* para marcá-la.";
 
 type WithRequired<T, K extends keyof T> = T & { [P in K]-?: T[P] };
 
-type SaveStickerParams = WithRequired<Omit<CommandParams<Context>, "args">, "sticker">;
+type SaveStickerParams = WithRequired<Omit<CommandParams<Context>, "args"> & { audio?: Buffer }, "sticker">;
 
 export async function saveSticker({
 	userId,
 	logger,
 	sticker: stickerBytes,
+	audio: audioBytes,
 	sendText,
 	sendImage,
 	sendGif,
+	sendSticker,
 }: SaveStickerParams): Promise<void> {
 	const sticker = await new UnsavedSticker({
 		userId,
 		data: stickerBytes,
+		audio: audioBytes,
 	}).save();
 
-	logger.info({ stickerId: sticker.id }, "Sticker saved");
+	logger.info({ stickerId: sticker.id, hasAudio: Boolean(audioBytes?.length) }, "Sticker saved");
 
 	const taggingEnabled = await isStickerTaggingEnabled(userId);
 
 	if (!taggingEnabled) {
+		if (audioBytes?.length) {
+			await sendSticker(stickerBytes, audioBytes);
+			return;
+		}
+
 		// Same as !raw: return the original media file instead of a tagging prompt.
 		await sendRawStickerBytes({
 			logger,
@@ -103,14 +117,19 @@ export async function saveGifAsSticker({
 		await sendText("Mídia recebida, vou converter para figurinha... Isso pode levar alguns segundos.");
 	}
 
-	const stickerBytes = await gifToSticker(userId, gif, gifInputExt, circular ? "cover-circle" : "contain");
+	const fit = circular ? "cover-circle" : "contain";
+	const [stickerBytes, audioBytes] = await Promise.all([
+		gifToSticker(userId, gif, gifInputExt, fit),
+		gifInputExt === "mp4" ? extractStickerSound(gif) : Promise.resolve(null),
+	]);
 
 	const sticker = await new UnsavedSticker({
 		userId,
 		data: stickerBytes,
+		audio: audioBytes,
 	}).save();
 
-	logger.info({ stickerId: sticker.id, isGroup }, "Sticker saved");
+	logger.info({ stickerId: sticker.id, isGroup, hasAudio: Boolean(audioBytes?.length) }, "Sticker saved");
 
 	const taggingEnabled = !isGroup && (await isStickerTaggingEnabled(userId));
 
@@ -121,7 +140,7 @@ export async function saveGifAsSticker({
 		await sendText(`Mídia convertida para figurinha!${existingTagsMessage}`);
 	}
 
-	await sendSticker(stickerBytes);
+	await sendSticker(stickerBytes, audioBytes ?? undefined);
 
 	if (taggingEnabled) {
 		await sendText(TAG_PROMPT);
@@ -180,9 +199,14 @@ export async function searchStickers({
 				continue;
 			}
 
-			logger.info({ stickerId: sticker.id, stickerByteLength: bytes.length }, "Sending sticker");
+			const audio = await sticker.getAudio();
 
-			await sendSticker(bytes);
+			logger.info(
+				{ stickerId: sticker.id, stickerByteLength: bytes.length, audioByteLength: audio?.length ?? 0 },
+				"Sending sticker",
+			);
+
+			await sendSticker(bytes, audio ?? undefined);
 		} catch (err) {
 			logger.error(err, `Failed to send sticker: ${sticker.id}`);
 		}
@@ -270,10 +294,7 @@ export async function sendRawLastSticker({
 	});
 }
 
-type SaveVideoToStickerParams = WithRequired<
-	Omit<CommandParams<Context>, "args"> & { circular?: boolean },
-	"video"
->;
+type SaveVideoToStickerParams = WithRequired<Omit<CommandParams<Context>, "args"> & { circular?: boolean }, "video">;
 
 const ONE_MB_IN_BYTES = 1024 * 1024;
 

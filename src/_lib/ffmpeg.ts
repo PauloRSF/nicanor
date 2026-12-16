@@ -120,3 +120,44 @@ export function getGifToMp4Options({ inputPath, outputPath, fps }: GetGifToMp4Op
 		outputPath,
 	];
 }
+
+/** Baileys / WA Web sound-sticker limits: Ogg Opus, ≤1 MB, ≤30 s. */
+export const MAX_STICKER_SOUND_SECONDS = 30;
+
+type GetExtractStickerSoundOptionsParams = {
+	inputPath: string;
+	outputPath: string;
+	/** Cap duration; WA rejects sticker sound longer than 30 s. */
+	maxSeconds?: number;
+};
+
+export function getExtractStickerSoundOptions({
+	inputPath,
+	outputPath,
+	maxSeconds = MAX_STICKER_SOUND_SECONDS,
+}: GetExtractStickerSoundOptionsParams) {
+	return [
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-i",
+		inputPath,
+		"-t",
+		String(maxSeconds),
+		"-vn",
+		"-map",
+		"0:a:0",
+		"-ac",
+		"1",
+		"-af",
+		"loudnorm,aresample=48000:async=1:first_pts=0",
+		"-c:a",
+		"libopus",
+		"-b:a",
+		"64k",
+		"-map_metadata",
+		"-1",
+		outputPath,
+	];
+}

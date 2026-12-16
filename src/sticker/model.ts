@@ -9,16 +9,20 @@ const MAX_SEARCH_RESULTS = 10;
 type UnsavedStickerConstructorOptions = {
 	userId: string;
 	data: Buffer;
+	/** Optional Opus audio attached to this sticker. */
+	audio?: Buffer | null;
 };
 
 export class UnsavedSticker {
 	public readonly userId: string;
 	public readonly data: Buffer;
+	public readonly audio: Buffer | null;
 	private cachedHash: string | null = null;
 
 	constructor(options: UnsavedStickerConstructorOptions) {
 		this.userId = options.userId;
 		this.data = options.data;
+		this.audio = options.audio?.length ? options.audio : null;
 	}
 
 	async save(): Promise<Sticker> {
@@ -34,7 +38,7 @@ export class UnsavedSticker {
 			throw new Error(`Failed to upsert sticker: hash=${hash}, userId=${this.userId} — ${error?.message}`);
 		}
 
-		await StickerStorage.save(hash, this.data);
+		await StickerStorage.save(hash, this.data, this.audio);
 
 		const { data: tagRows } = await supabase.from("sticker_tags").select("tag").eq("sticker_id", row.id);
 
@@ -76,6 +80,7 @@ export class Sticker {
 	public readonly userId: string;
 	public tags: string[];
 	private cachedFile: Buffer | null = null;
+	private cachedAudio: Buffer | null | undefined = undefined;
 
 	constructor(options: StickerConstructorOptions) {
 		this.id = options.id;
@@ -92,8 +97,20 @@ export class Sticker {
 		return this.cachedFile;
 	}
 
+	async getAudio(): Promise<Buffer | null> {
+		if (this.cachedAudio !== undefined) return this.cachedAudio;
+
+		this.cachedAudio = await StickerStorage.getAudio(this.hash);
+
+		return this.cachedAudio;
+	}
+
 	async hasFile(): Promise<boolean> {
 		return await StickerStorage.exists(this.hash);
+	}
+
+	async hasAudio(): Promise<boolean> {
+		return await StickerStorage.hasAudio(this.hash);
 	}
 
 	async save(): Promise<void> {

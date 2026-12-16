@@ -61,7 +61,16 @@ function buildContext(socket: WASocket, jid: string, isGroup: boolean, sourceMes
 		sendText: async (text: string) => {
 			await send({ text }, { text }, "Sending text");
 		},
-		sendSticker: async (bytes: Buffer) => {
+		sendSticker: async (bytes: Buffer, audioBytes?: Buffer) => {
+			if (audioBytes?.length) {
+				await send(
+					{ sticker: bytes, sound: audioBytes },
+					{ stickerByteLength: bytes.length, audioByteLength: audioBytes.length },
+					"Sending sticker with sound",
+				);
+				return;
+			}
+
 			await send({ sticker: bytes }, { stickerByteLength: bytes.length }, "Sending sticker");
 		},
 		sendImage: async (bytes: Buffer) => {
@@ -217,15 +226,18 @@ export async function init(): Promise<void> {
 		}
 	});
 
-	client.onStickerMessage(async ({ jid, socket, stickerBytes, isGroup, sourceMessage }) => {
+	client.onStickerMessage(async ({ jid, socket, stickerBytes, audioBytes, isGroup, sourceMessage }) => {
 		const context = buildContext(socket, jid, isGroup, sourceMessage);
 
 		context.logger
 			.child({ class: "message-events" })
-			.info({ stickerByteLength: stickerBytes.length }, "Received sticker message");
+			.info(
+				{ stickerByteLength: stickerBytes.length, audioByteLength: audioBytes?.length ?? 0 },
+				"Received sticker message",
+			);
 
 		try {
-			await saveSticker({ ...context, sticker: stickerBytes });
+			await saveSticker({ ...context, sticker: stickerBytes, audio: audioBytes });
 		} catch (error) {
 			logger.error(error, "Error processing sticker message");
 		}
