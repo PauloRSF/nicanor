@@ -1,8 +1,10 @@
 import { startsWithCommand } from "../_lib/command-router.js";
 import type { InboundMessage } from "../_lib/whatsapp/client.js";
 
+type NicanorMessageFacts = Pick<InboundMessage, "type" | "isGroup" | "mentioned">;
+
 /** Nicanor routing: stickers are DM-only; other group messages need an @mention. */
-export function acceptsNicanorMessage(message: InboundMessage): boolean {
+export function acceptsNicanorMessage(message: NicanorMessageFacts): boolean {
 	if (message.type === "sticker") {
 		return !message.isGroup;
 	}

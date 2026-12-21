@@ -129,13 +129,23 @@ async function handleInboundMessage(
 	const eventsLogger = context.logger.child({ class: "message-events" });
 
 	if (message.type === "sticker") {
+		let sticker: Buffer;
+		let audio: Buffer | undefined;
+
+		try {
+			({ sticker, audio } = await message.download());
+		} catch (error) {
+			logger.error(error, "Error processing incoming message");
+			return;
+		}
+
 		eventsLogger.info(
-			{ stickerByteLength: message.sticker.length, audioByteLength: message.audio?.length ?? 0 },
+			{ stickerByteLength: sticker.length, audioByteLength: audio?.length ?? 0 },
 			"Received sticker message",
 		);
 
 		try {
-			await saveSticker(context, { sticker: message.sticker, audio: message.audio });
+			await saveSticker(context, { sticker, audio });
 		} catch (error) {
 			logger.error(error, "Error processing sticker message");
 		}
@@ -143,10 +153,19 @@ async function handleInboundMessage(
 	}
 
 	if (message.type === "image") {
-		eventsLogger.info({ imageByteLength: message.image.length, isGroup: message.isGroup }, "Received image message");
+		let image: Buffer;
 
 		try {
-			await saveImageAsSticker(context, { image: message.image });
+			image = await message.download();
+		} catch (error) {
+			logger.error(error, "Error processing incoming message");
+			return;
+		}
+
+		eventsLogger.info({ imageByteLength: image.length, isGroup: message.isGroup }, "Received image message");
+
+		try {
+			await saveImageAsSticker(context, { image });
 		} catch (error) {
 			logger.error(error, "Error processing image message");
 			if (message.isGroup) {
@@ -157,13 +176,22 @@ async function handleInboundMessage(
 	}
 
 	if (message.type === "gif") {
+		let gif: Buffer;
+
+		try {
+			gif = await message.download();
+		} catch (error) {
+			logger.error(error, "Error processing incoming message");
+			return;
+		}
+
 		eventsLogger.info(
-			{ gifByteLength: message.gif.length, gifInputExt: message.gifInputExt, isGroup: message.isGroup },
+			{ gifByteLength: gif.length, gifInputExt: message.gifInputExt, isGroup: message.isGroup },
 			message.gifInputExt === "gif" ? "Received gif document message" : "Received gif playback message",
 		);
 
 		try {
-			await saveGifAsSticker(context, { gif: message.gif, gifInputExt: message.gifInputExt });
+			await saveGifAsSticker(context, { gif, gifInputExt: message.gifInputExt });
 		} catch (error) {
 			logger.error(error, "Error processing gif message");
 			await context.sendText("Não consegui converter este GIF para figurinha.");
@@ -172,13 +200,22 @@ async function handleInboundMessage(
 	}
 
 	if (message.type === "video") {
+		let video: Buffer;
+
+		try {
+			video = await message.download();
+		} catch (error) {
+			logger.error(error, "Error processing incoming message");
+			return;
+		}
+
 		eventsLogger.info(
-			{ videoByteLength: message.video.length, circular: message.circular, isGroup: message.isGroup },
+			{ videoByteLength: video.length, circular: message.circular, isGroup: message.isGroup },
 			"Received video message",
 		);
 
 		try {
-			await saveVideoToSticker(context, { video: message.video, circular: message.circular });
+			await saveVideoToSticker(context, { video, circular: message.circular });
 		} catch (error) {
 			logger.error(error, "Error processing video message");
 			await context.sendText("Não consegui converter este vídeo para figurinha.");
@@ -238,7 +275,7 @@ async function handleInboundMessage(
 }
 
 export async function init(): Promise<void> {
-	const bot = createWhatsAppBot();
+	const bot = createWhatsAppBot({ deferMediaDownload: true });
 	shutdownFn = () => {
 		bot.shutdown();
 	};
