@@ -113,7 +113,7 @@ export async function convertAnimationToSticker(job: ConvertAnimationJob): Promi
 					"Animated sticker encoded successfully, but it's too large",
 				);
 			} catch (error) {
-				logger.error(error, "Failed to encode animated sticker (ffmpeg)");
+				logger.warn(error, "Failed to encode animated sticker (ffmpeg)");
 			}
 		}
 

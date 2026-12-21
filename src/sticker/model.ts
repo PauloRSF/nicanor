@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 
+import { logger } from "../_lib/logger.js";
 import { supabase } from "../_lib/supabase.js";
 import { StickerStorage } from "./storage.js";
+
+const NO_ROWS_ERROR_CODE = "PGRST116";
 
 const MAX_TAG_LENGTH = 64;
 const MAX_SEARCH_RESULTS = 10;
@@ -130,10 +133,24 @@ export class Sticker {
 	async delete(): Promise<void> {
 		const { hash } = this;
 
-		await supabase.from("sticker_tags").delete().eq("sticker_id", this.id);
-		await supabase.from("stickers").delete().eq("id", this.id);
+		const { error: tagsError } = await supabase.from("sticker_tags").delete().eq("sticker_id", this.id);
+		if (tagsError) {
+			logger.error(tagsError, `Failed to delete tags for sticker ${this.id}`);
+		}
 
-		const { count } = await supabase.from("stickers").select("id", { count: "exact", head: true }).eq("hash", hash);
+		const { error: stickerError } = await supabase.from("stickers").delete().eq("id", this.id);
+		if (stickerError) {
+			logger.error(stickerError, `Failed to delete sticker ${this.id}`);
+		}
+
+		const { count, error: countError } = await supabase
+			.from("stickers")
+			.select("id", { count: "exact", head: true })
+			.eq("hash", hash);
+
+		if (countError) {
+			logger.error(countError, `Failed to count remaining stickers for hash ${hash}`);
+		}
 
 		if (!count || count === 0) {
 			await StickerStorage.delete(hash);
@@ -148,6 +165,10 @@ export class Sticker {
 			.order("last_sent_at", { ascending: false })
 			.limit(1)
 			.single();
+
+		if (error && error.code !== NO_ROWS_ERROR_CODE) {
+			logger.error(error, `Failed to load last sticker for ${userId}`);
+		}
 
 		if (error || !row) return null;
 
@@ -168,7 +189,12 @@ export class Sticker {
 			.eq("stickers.user_id", userId)
 			.or(orFilter);
 
-		if (error || !rows) return [];
+		if (error) {
+			logger.error(error, "Failed to search stickers by tags");
+			return [];
+		}
+
+		if (!rows) return [];
 
 		const stickerMap = new Map<number, { sticker: Sticker; matchedPositions: Set<number> }>();
 
