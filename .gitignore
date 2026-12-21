@@ -2,6 +2,7 @@ node_modules/
 dist/
 bin/
 auth_info/
+data/
 .env
 secrets.env.dec
 keys.txt

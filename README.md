@@ -23,3 +23,11 @@ _TBA_
 [Baileys](https://github.com/WhiskeySockets/Baileys): used to connect to WhatsApp and receive/send messages
 
 [Supabase](https://supabase.com): used to store the sticker images and metadata
+
+## Group personalities (proof of concept)
+
+This stays off unless `NICANOR_GROUP_PERSONALITY=1`.
+
+When enabled, Nicanor can keep a separate evolving personality for each opted-in WhatsApp group. It records group messages locally in SQLite, observes them in batches, and only replies when participation rules say it should. Sticker commands and DM behavior stay the same.
+
+Turn a group on with `!personalidade ligar` (group admin or a JID listed in `NICANOR_ADMIN_JIDS`). Members can opt out with `!personalidade sair`. Live replies and background learning need `NICANOR_AI_API_KEY`.

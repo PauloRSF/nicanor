@@ -4,6 +4,13 @@ import { type CommandParams, CommandRouter, startsWithCommand } from "../_lib/co
 import { logger } from "../_lib/logger.js";
 import { createWhatsAppBot, type InboundMessage, type QuotedMedia, type Session } from "../_lib/whatsapp/client.js";
 import { closeSentry } from "../instrument.js";
+import {
+	handlePersonalityInbound,
+	initPersonality,
+	isGroupPersonalityEnabled,
+	maybePersonalityReply,
+	shutdownPersonality,
+} from "../personality/index.js";
 import { downloadSocialMediaCommand, socialMediaToSticker } from "../social/commands.js";
 import { extractHttpUrl, extractSocialUrl } from "../social/detect.js";
 import {
@@ -68,6 +75,7 @@ let shutdownFn: (() => void) | null = null;
 export function shutdown(): void {
 	shutdownFn?.();
 	shutdownFn = null;
+	shutdownPersonality();
 }
 
 async function handleQuotedMedia(context: Context, media: QuotedMedia): Promise<void> {
@@ -122,8 +130,32 @@ async function handleQuotedMedia(context: Context, media: QuotedMedia): Promise<
 async function handleInboundMessage(
 	message: InboundMessage,
 	commandRouter: ReturnType<typeof CommandRouter<Context>>,
+	bot: ReturnType<typeof createWhatsAppBot>,
 ): Promise<void> {
-	if (!shouldAcceptMessage(message)) return;
+	const personalityHost = {
+		botIds: () => bot.botIds(),
+		getGroup: (chatId: string) => bot.getGroup(chatId),
+	};
+
+	if (isGroupPersonalityEnabled()) {
+		try {
+			const consumed = await handlePersonalityInbound(message, personalityHost);
+			if (consumed) return;
+		} catch (error) {
+			logger.error(error, "Group personality inbound handling failed");
+		}
+	}
+
+	if (!shouldAcceptMessage(message)) {
+		if (isGroupPersonalityEnabled()) {
+			try {
+				await maybePersonalityReply(message, personalityHost);
+			} catch (error) {
+				logger.error(error, "Group personality reply failed");
+			}
+		}
+		return;
+	}
 
 	const context = toContext(message);
 	const eventsLogger = context.logger.child({ class: "message-events" });
@@ -260,8 +292,15 @@ async function handleInboundMessage(
 			}
 		}
 
-		// Commands (and the default help reply) are DM-only.
+		// Sticker commands stay DM-only. Group text can still get a personality reply.
 		if (message.isGroup) {
+			if (isGroupPersonalityEnabled()) {
+				try {
+					await maybePersonalityReply(message, personalityHost);
+				} catch (error) {
+					logger.error(error, "Group personality reply failed");
+				}
+			}
 			return;
 		}
 
@@ -275,6 +314,8 @@ async function handleInboundMessage(
 }
 
 export async function init(): Promise<void> {
+	await initPersonality();
+
 	const bot = createWhatsAppBot({ deferMediaDownload: true });
 	shutdownFn = () => {
 		bot.shutdown();
@@ -368,7 +409,7 @@ export async function init(): Promise<void> {
 	});
 
 	bot.onMessage(async (message) => {
-		await handleInboundMessage(message, commandRouter);
+		await handleInboundMessage(message, commandRouter, bot);
 	});
 
 	await bot.connect();

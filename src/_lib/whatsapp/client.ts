@@ -43,9 +43,30 @@ export type ReplyHandle = {
 export type Session = {
 	chatId: string;
 	senderId: string;
+	/** Alternate sender ids (LID / phone) when WhatsApp provides them. */
+	senderIds: string[];
+	senderName?: string;
 	isGroup: boolean;
 	mentioned: boolean;
+	messageId: string;
+	timestamp: number;
+	quotedMessageId?: string;
+	quotedSenderId?: string;
+	quotedFromBot: boolean;
 	reply: ReplyHandle;
+};
+
+export type GroupParticipantSnapshot = {
+	id: string;
+	ids: string[];
+	admin: boolean;
+	name?: string;
+};
+
+export type GroupSnapshot = {
+	id: string;
+	subject: string;
+	participants: GroupParticipantSnapshot[];
 };
 
 export type QuotedMedia =
@@ -110,6 +131,8 @@ export type WhatsAppBot = {
 	onMessage: (handler: MessageHandler) => void;
 	connect: () => Promise<void>;
 	shutdown: () => void;
+	botIds: () => string[];
+	getGroup: (chatId: string) => Promise<GroupSnapshot | null>;
 };
 
 type CreateWhatsAppBotOptions = {
@@ -152,11 +175,52 @@ function isBotMentioned(socket: WASocket, mentionedJid?: string[] | null): boole
 	return mentionedJid.some((jid) => mine.has(normalizeJid(jid)));
 }
 
-function senderIdFor(msg: WAMessage, chatId: string, isGroup: boolean): string {
-	if (!isGroup) return chatId;
+function senderIdsFor(msg: WAMessage, chatId: string, isGroup: boolean): string[] {
+	if (!isGroup) return [chatId];
 
-	const participant = msg.key.participantAlt ?? msg.key.participant;
-	return participant ?? chatId;
+	const ids = [msg.key.participantAlt, msg.key.participant]
+		.filter((value): value is string => Boolean(value))
+		.map(normalizeJid);
+
+	return ids.length > 0 ? [...new Set(ids)] : [chatId];
+}
+
+function senderIdFor(msg: WAMessage, chatId: string, isGroup: boolean): string {
+	return senderIdsFor(msg, chatId, isGroup)[0] ?? chatId;
+}
+
+function messageTimestampSeconds(msg: WAMessage): number {
+	const raw = msg.messageTimestamp;
+	const timestamp = typeof raw === "number" ? raw : Number(raw);
+	return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Math.floor(Date.now() / 1000);
+}
+
+function quotedFromBot(socket: WASocket, contextInfo: proto.IContextInfo | undefined | null): boolean {
+	if (!contextInfo?.quotedMessage) return false;
+
+	const participant = contextInfo.participant;
+	if (!participant) return false;
+
+	return botIdCandidates(socket).includes(normalizeJid(participant));
+}
+
+function snapshotGroup(metadata: GroupMetadata): GroupSnapshot {
+	return {
+		id: metadata.id,
+		subject: metadata.subject,
+		participants: metadata.participants.map((participant) => {
+			const ids = [participant.id, participant.lid, participant.phoneNumber]
+				.filter((value): value is string => Boolean(value))
+				.map(normalizeJid);
+
+			return {
+				id: normalizeJid(participant.id),
+				ids: [...new Set(ids)],
+				admin: Boolean(participant.isAdmin || participant.isSuperAdmin || participant.admin),
+				name: participant.notify ?? participant.name,
+			};
+		}),
+	};
 }
 
 function getMessageContextInfo(message: proto.IMessage): proto.IContextInfo | undefined | null {
@@ -543,7 +607,9 @@ export function createWhatsAppBot({
 			const contextInfo = getMessageContextInfo(message);
 			const isGroup = isGroupJid(chatId);
 			const mentioned = isBotMentioned(socket, contextInfo?.mentionedJid);
+			const senderIds = senderIdsFor(msg, chatId, isGroup);
 			const senderId = senderIdFor(msg, chatId, isGroup);
+			const quotedParticipant = contextInfo?.participant ? normalizeJid(contextInfo.participant) : undefined;
 
 			// Warm group metadata before handlers send — avoids a live IQ on every sendMessage.
 			if (isGroup) {
@@ -553,8 +619,15 @@ export function createWhatsAppBot({
 			const session: Session = {
 				chatId,
 				senderId,
+				senderIds,
+				senderName: msg.pushName || undefined,
 				isGroup,
 				mentioned,
+				messageId: msg.key.id ?? `${chatId}:${messageTimestampSeconds(msg)}:${senderId}`,
+				timestamp: messageTimestampSeconds(msg),
+				quotedMessageId: contextInfo?.stanzaId || undefined,
+				quotedSenderId: quotedParticipant,
+				quotedFromBot: quotedFromBot(socket, contextInfo),
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
 
@@ -888,6 +961,15 @@ export function createWhatsAppBot({
 		shutdown: () => {
 			shuttingDown = true;
 			currentSocket?.end(undefined);
+		},
+		botIds: () => (currentSocket ? botIdCandidates(currentSocket) : []),
+		getGroup: async (chatId: string) => {
+			const socket = currentSocket;
+			if (!socket || !isGroupJid(chatId)) return null;
+
+			await ensureGroupMetadata(socket, chatId);
+			const metadata = groupCache.get(chatId);
+			return metadata ? snapshotGroup(metadata) : null;
 		},
 	};
 }
