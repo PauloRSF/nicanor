@@ -57,13 +57,36 @@ export type QuotedMediaRef = {
 	download: () => Promise<QuotedMedia | null>;
 };
 
+export type StickerDownload = {
+	sticker: Buffer;
+	audio?: Buffer;
+};
+
 export type InboundMessage = Session &
 	(
 		| { type: "text"; text: string; quotedMedia?: QuotedMediaRef }
-		| { type: "sticker"; sticker: Buffer; audio?: Buffer }
-		| { type: "image"; image: Buffer; caption?: string }
-		| { type: "gif"; gif: Buffer; gifInputExt: "mp4" | "gif"; caption?: string }
-		| { type: "video"; video: Buffer; circular?: boolean; caption?: string }
+		| {
+				type: "sticker";
+				hasAudio: boolean;
+				sticker?: Buffer;
+				audio?: Buffer;
+				download: () => Promise<StickerDownload>;
+		  }
+		| { type: "image"; caption?: string; image?: Buffer; download: () => Promise<Buffer> }
+		| {
+				type: "gif";
+				gifInputExt: "mp4" | "gif";
+				caption?: string;
+				gif?: Buffer;
+				download: () => Promise<Buffer>;
+		  }
+		| {
+				type: "video";
+				circular?: boolean;
+				caption?: string;
+				video?: Buffer;
+				download: () => Promise<Buffer>;
+		  }
 	);
 
 export type DisconnectedEvent = {
@@ -93,6 +116,11 @@ type CreateWhatsAppBotOptions = {
 	authDir?: string;
 	maxRetries?: number;
 	baseDelayMs?: number;
+	/**
+	 * When true, inbound media is classified and delivered as facts first.
+	 * Bytes are fetched only when the handler calls `download()`.
+	 */
+	deferMediaDownload?: boolean;
 };
 
 function isGroupJid(jid: string): boolean {
@@ -273,10 +301,56 @@ function quotedMediaFromDownload(media: DownloadedMedia): QuotedMedia {
 	return { type: "video", video: media.videoBytes, circular: media.circular, caption: media.caption };
 }
 
+type ClassifiedMedia =
+	| { type: "sticker"; hasAudio: boolean }
+	| { type: "image"; caption?: string }
+	| { type: "gif"; gifInputExt: "mp4" | "gif"; caption?: string }
+	| { type: "video"; circular?: boolean; caption?: string };
+
+function classifyDirectMedia(message: proto.IMessage): ClassifiedMedia | null {
+	if (message.stickerMessage) {
+		return { type: "sticker", hasAudio: Boolean(message.stickerMessage.audioMessage) };
+	}
+
+	const caption = mediaCaption(message);
+
+	if (message.imageMessage) {
+		return { type: "image", caption };
+	}
+
+	if (message.videoMessage?.gifPlayback === true) {
+		return { type: "gif", gifInputExt: "mp4", caption };
+	}
+
+	if (message.videoMessage) {
+		return { type: "video", caption };
+	}
+
+	if (message.ptvMessage) {
+		return { type: "video", circular: true, caption };
+	}
+
+	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) {
+		return { type: "gif", gifInputExt: "gif", caption };
+	}
+
+	return null;
+}
+
+function cachedDownload<T>(download: () => Promise<T>): () => Promise<T> {
+	let pending: Promise<T> | null = null;
+
+	return () => {
+		pending ??= download();
+		return pending;
+	};
+}
+
 export function createWhatsAppBot({
 	authDir = DEFAULT_AUTH_DIR,
 	maxRetries = DEFAULT_MAX_RETRIES,
 	baseDelayMs = DEFAULT_BASE_DELAY_MS,
+	deferMediaDownload = false,
 }: CreateWhatsAppBotOptions = {}): WhatsAppBot {
 	let shuttingDown = false;
 	let retryCount = 0;
@@ -484,36 +558,94 @@ export function createWhatsAppBot({
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
 
-			if (message.stickerMessage) {
-				const sticker = await downloadMediaToBuffer(message.stickerMessage, "sticker");
-				const audio = message.stickerMessage.audioMessage
-					? await downloadMediaToBuffer(message.stickerMessage.audioMessage, "audio")
-					: undefined;
+			const classified = classifyDirectMedia(message);
 
-				await deliver({ ...session, type: "sticker", sticker, audio });
+			if (classified?.type === "sticker" && message.stickerMessage) {
+				const stickerMessage = message.stickerMessage;
+				const download = cachedDownload(async () => {
+					const sticker = await downloadMediaToBuffer(stickerMessage, "sticker");
+					const audio = stickerMessage.audioMessage
+						? await downloadMediaToBuffer(stickerMessage.audioMessage, "audio")
+						: undefined;
+
+					return { sticker, audio };
+				});
+
+				if (deferMediaDownload) {
+					await deliver({ ...session, type: "sticker", hasAudio: classified.hasAudio, download });
+					return;
+				}
+
+				const downloaded = await download();
+				await deliver({
+					...session,
+					type: "sticker",
+					hasAudio: classified.hasAudio,
+					sticker: downloaded.sticker,
+					audio: downloaded.audio,
+					download,
+				});
 				return;
 			}
 
-			const directMedia = await downloadMessageMedia(message);
+			if (classified && classified.type !== "sticker") {
+				const download = cachedDownload(async () => {
+					const media = await downloadMessageMedia(message);
+					if (!media) {
+						throw new Error("Classified media could not be downloaded");
+					}
 
-			if (directMedia) {
-				if (directMedia.kind === "image") {
+					if (media.kind === "image") return media.imageBytes;
+					if (media.kind === "gif") return media.gifBytes;
+					return media.videoBytes;
+				});
+
+				if (classified.type === "image") {
+					if (deferMediaDownload) {
+						await deliver({ ...session, type: "image", caption: classified.caption, download });
+						return;
+					}
+
 					await deliver({
 						...session,
 						type: "image",
-						image: directMedia.imageBytes,
-						caption: directMedia.caption,
+						caption: classified.caption,
+						image: await download(),
+						download,
 					});
 					return;
 				}
 
-				if (directMedia.kind === "gif") {
+				if (classified.type === "gif") {
+					if (deferMediaDownload) {
+						await deliver({
+							...session,
+							type: "gif",
+							gifInputExt: classified.gifInputExt,
+							caption: classified.caption,
+							download,
+						});
+						return;
+					}
+
 					await deliver({
 						...session,
 						type: "gif",
-						gif: directMedia.gifBytes,
-						gifInputExt: directMedia.gifInputExt,
-						caption: directMedia.caption,
+						gifInputExt: classified.gifInputExt,
+						caption: classified.caption,
+						gif: await download(),
+						download,
+					});
+					return;
+				}
+
+				if (deferMediaDownload) {
+					await deliver({
+						...session,
+						type: "video",
+						circular: classified.circular,
+						caption: classified.caption,
+						download,
 					});
 					return;
 				}
@@ -521,9 +653,10 @@ export function createWhatsAppBot({
 				await deliver({
 					...session,
 					type: "video",
-					video: directMedia.videoBytes,
-					circular: directMedia.circular,
-					caption: directMedia.caption,
+					circular: classified.circular,
+					caption: classified.caption,
+					video: await download(),
+					download,
 				});
 				return;
 			}
