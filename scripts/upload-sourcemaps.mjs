@@ -1,6 +1,6 @@
 import { runSentry } from "./sentry-cli.mjs";
 
-const ORG_PROJECT = "personal-rcy/nicanor";
+const ORG_PROJECT = "paulorsf/nicanor";
 const release = process.env.SENTRY_RELEASE?.trim();
 
 runSentry(["sourcemap", "inject", "dist"], { stdio: "inherit", encoding: undefined });
