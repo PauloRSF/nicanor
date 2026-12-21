@@ -1,8 +1,9 @@
-import type { WAMessage, WASocket } from "baileys";
+import qrcode from "qrcode-terminal";
 
-import { type CommandParams, CommandRouter } from "../_lib/command-router.js";
+import { type CommandParams, CommandRouter, startsWithCommand } from "../_lib/command-router.js";
 import { logger } from "../_lib/logger.js";
-import { createWhatsAppClient } from "../_lib/whatsapp/client.js";
+import { createWhatsAppBot, type InboundMessage, type QuotedMedia, type Session } from "../_lib/whatsapp/client.js";
+import { closeSentry } from "../instrument.js";
 import { downloadSocialMediaCommand, socialMediaToSticker } from "../social/commands.js";
 import { extractHttpUrl, extractSocialUrl } from "../social/detect.js";
 import {
@@ -16,72 +17,27 @@ import {
 	tagSticker,
 } from "../sticker/commands.js";
 import { isStickerTaggingEnabled, toggleStickerTagging } from "../user-settings/index.js";
+import { acceptsNicanorMessage, shouldDropGroupCommand, shouldTreatQuotedMediaAsMedia } from "./policy.js";
 import type { Context } from "./types.js";
 
 const TAGGING_DISABLED_REPLY = "A marcação de tags está desativada. Use *!habilitartags* para ativá-la.";
 const TAGGING_COMMANDS = new Set(["!tag", "!t", "!search", "!s"]);
 
-function buildContext(socket: WASocket, jid: string, isGroup: boolean, sourceMessage: WAMessage): Context {
-	const enrichedLogger = logger.child({ jid });
-	const quotedOptions = isGroup
-		? {
-				quoted: {
-					key: {
-						remoteJid: sourceMessage.key.remoteJid,
-						id: sourceMessage.key.id,
-						fromMe: sourceMessage.key.fromMe,
-						participant: sourceMessage.key.participant,
-					},
-					message: sourceMessage.message,
-				},
-			}
-		: undefined;
-
-	async function send(
-		content: Parameters<WASocket["sendMessage"]>[1],
-		logFields: Record<string, unknown>,
-		logMsg: string,
-	): Promise<void> {
-		enrichedLogger.info({ ...logFields, isGroup }, logMsg);
-
-		try {
-			await socket.sendMessage(jid, content, quotedOptions);
-		} catch (error) {
-			if (!quotedOptions) throw error;
-
-			enrichedLogger.warn({ err: error }, "Quoted group send failed, retrying without quote");
-			await socket.sendMessage(jid, content);
-		}
-	}
+function toContext(session: Session): Context {
+	const enrichedLogger = logger.child({ jid: session.chatId });
 
 	return {
-		userId: jid,
+		userId: session.chatId,
+		chatId: session.chatId,
+		senderId: session.senderId,
 		logger: enrichedLogger,
-		isGroup,
-		sendText: async (text: string) => {
-			await send({ text }, { text }, "Sending text");
-		},
-		sendSticker: async (bytes: Buffer, audioBytes?: Buffer) => {
-			if (audioBytes?.length) {
-				await send(
-					{ sticker: bytes, sound: audioBytes },
-					{ stickerByteLength: bytes.length, audioByteLength: audioBytes.length },
-					"Sending sticker with sound",
-				);
-				return;
-			}
-
-			await send({ sticker: bytes }, { stickerByteLength: bytes.length }, "Sending sticker");
-		},
-		sendImage: async (bytes: Buffer) => {
-			await send({ image: bytes }, { imageByteLength: bytes.length }, "Sending image");
-		},
-		sendGif: async (bytes: Buffer) => {
-			await send({ video: bytes, gifPlayback: true }, { gifByteLength: bytes.length }, "Sending gif playback");
-		},
-		sendVideo: async (bytes: Buffer) => {
-			await send({ video: bytes, mimetype: "video/mp4" }, { videoByteLength: bytes.length }, "Sending video");
-		},
+		isGroup: session.isGroup,
+		mentioned: session.mentioned,
+		sendText: (text) => session.reply.text(text),
+		sendSticker: (bytes, audio) => session.reply.sticker(bytes, audio),
+		sendImage: (bytes) => session.reply.image(bytes),
+		sendGif: (bytes) => session.reply.gif(bytes),
+		sendVideo: (bytes) => session.reply.video(bytes),
 	};
 }
 
@@ -107,10 +63,6 @@ async function toggleTaggingCommand({ userId, sendText }: CommandParams<Context>
 	return await sendText("Marcação de tags desativada.");
 }
 
-function startsWithCommand(text: string): boolean {
-	return text.trimStart().startsWith("!");
-}
-
 let shutdownFn: (() => void) | null = null;
 
 export function shutdown(): void {
@@ -118,11 +70,192 @@ export function shutdown(): void {
 	shutdownFn = null;
 }
 
+async function handleQuotedMedia(context: Context, media: QuotedMedia): Promise<void> {
+	if (media.type === "image") {
+		context.logger
+			.child({ class: "message-events" })
+			.info({ imageByteLength: media.image.length, isGroup: context.isGroup }, "Received image message");
+
+		try {
+			await saveImageAsSticker(context, { image: media.image });
+		} catch (error) {
+			logger.error(error, "Error processing image message");
+			if (context.isGroup) {
+				await context.sendText("Não consegui converter esta imagem para figurinha.");
+			}
+		}
+		return;
+	}
+
+	if (media.type === "gif") {
+		context.logger
+			.child({ class: "message-events" })
+			.info(
+				{ gifByteLength: media.gif.length, gifInputExt: media.gifInputExt, isGroup: context.isGroup },
+				media.gifInputExt === "gif" ? "Received gif document message" : "Received gif playback message",
+			);
+
+		try {
+			await saveGifAsSticker(context, { gif: media.gif, gifInputExt: media.gifInputExt });
+		} catch (error) {
+			logger.error(error, "Error processing gif message");
+			await context.sendText("Não consegui converter este GIF para figurinha.");
+		}
+		return;
+	}
+
+	context.logger
+		.child({ class: "message-events" })
+		.info(
+			{ videoByteLength: media.video.length, circular: media.circular, isGroup: context.isGroup },
+			"Received video message",
+		);
+
+	try {
+		await saveVideoToSticker(context, { video: media.video, circular: media.circular });
+	} catch (error) {
+		logger.error(error, "Error processing video message");
+		await context.sendText("Não consegui converter este vídeo para figurinha.");
+	}
+}
+
+async function handleInboundMessage(
+	message: InboundMessage,
+	commandRouter: ReturnType<typeof CommandRouter<Context>>,
+): Promise<void> {
+	if (!acceptsNicanorMessage(message)) return;
+
+	const context = toContext(message);
+	const eventsLogger = context.logger.child({ class: "message-events" });
+
+	if (message.type === "sticker") {
+		eventsLogger.info(
+			{ stickerByteLength: message.sticker.length, audioByteLength: message.audio?.length ?? 0 },
+			"Received sticker message",
+		);
+
+		try {
+			await saveSticker(context, { sticker: message.sticker, audio: message.audio });
+		} catch (error) {
+			logger.error(error, "Error processing sticker message");
+		}
+		return;
+	}
+
+	if (message.type === "image") {
+		eventsLogger.info({ imageByteLength: message.image.length, isGroup: message.isGroup }, "Received image message");
+
+		try {
+			await saveImageAsSticker(context, { image: message.image });
+		} catch (error) {
+			logger.error(error, "Error processing image message");
+			if (message.isGroup) {
+				await context.sendText("Não consegui converter esta imagem para figurinha.");
+			}
+		}
+		return;
+	}
+
+	if (message.type === "gif") {
+		eventsLogger.info(
+			{ gifByteLength: message.gif.length, gifInputExt: message.gifInputExt, isGroup: message.isGroup },
+			message.gifInputExt === "gif" ? "Received gif document message" : "Received gif playback message",
+		);
+
+		try {
+			await saveGifAsSticker(context, { gif: message.gif, gifInputExt: message.gifInputExt });
+		} catch (error) {
+			logger.error(error, "Error processing gif message");
+			await context.sendText("Não consegui converter este GIF para figurinha.");
+		}
+		return;
+	}
+
+	if (message.type === "video") {
+		eventsLogger.info(
+			{ videoByteLength: message.video.length, circular: message.circular, isGroup: message.isGroup },
+			"Received video message",
+		);
+
+		try {
+			await saveVideoToSticker(context, { video: message.video, circular: message.circular });
+		} catch (error) {
+			logger.error(error, "Error processing video message");
+			await context.sendText("Não consegui converter este vídeo para figurinha.");
+		}
+		return;
+	}
+
+	try {
+		if (shouldTreatQuotedMediaAsMedia(message) && message.quotedMedia) {
+			try {
+				const quoted = await message.quotedMedia.download();
+
+				if (quoted) {
+					await handleQuotedMedia(context, quoted);
+					return;
+				}
+			} catch (error) {
+				logger.warn(error, "Failed to download quoted media");
+			}
+		}
+
+		if (shouldDropGroupCommand(message)) {
+			return;
+		}
+
+		eventsLogger.info({ text: message.text, isGroup: message.isGroup }, "Received text message");
+
+		if (!startsWithCommand(message.text)) {
+			const socialUrl = extractSocialUrl(message.text);
+
+			if (socialUrl) {
+				await socialMediaToSticker({ ...context, args: [socialUrl] });
+				return;
+			}
+
+			const candidateUrl = extractHttpUrl(message.text);
+			if (candidateUrl) {
+				context.logger.error(
+					{ text: message.text, candidateUrl, isGroup: message.isGroup },
+					"Message contained a URL that Nicanor did not try to convert to a sticker",
+				);
+			}
+		}
+
+		// Commands (and the default help reply) are DM-only.
+		if (message.isGroup) {
+			return;
+		}
+
+		await commandRouter.handle(context, message.text);
+	} catch (error) {
+		logger.error(error, "Error processing text message");
+		if (message.isGroup) {
+			await context.sendText("Não consegui processar essa mensagem.");
+		}
+	}
+}
+
 export async function init(): Promise<void> {
-	const client = await createWhatsAppClient();
+	const bot = createWhatsAppBot();
 	shutdownFn = () => {
-		client.shutdown();
+		bot.shutdown();
 	};
+
+	bot.on("qr", (qr) => {
+		qrcode.generate(qr, { small: true });
+	});
+
+	bot.on("disconnected", ({ reason, willRetry }) => {
+		if (willRetry) return;
+
+		void (async () => {
+			logger.error(reason, "WhatsApp disconnected. Exiting.");
+			await closeSentry();
+			process.exit(1);
+		})();
+	});
 
 	const commandRouter = CommandRouter<Context>();
 
@@ -197,107 +330,9 @@ export async function init(): Promise<void> {
 		handler: deleteSticker,
 	});
 
-	client.onTextMessage(async ({ jid, socket, text, isGroup, sourceMessage }) => {
-		const context = buildContext(socket, jid, isGroup, sourceMessage);
-
-		context.logger.child({ class: "message-events" }).info({ text, isGroup }, "Received text message");
-
-		try {
-			if (!startsWithCommand(text)) {
-				const socialUrl = extractSocialUrl(text);
-
-				if (socialUrl) {
-					await socialMediaToSticker({ ...context, args: [socialUrl] });
-					return;
-				}
-
-				const candidateUrl = extractHttpUrl(text);
-				if (candidateUrl) {
-					context.logger.error(
-						{ text, candidateUrl, isGroup },
-						"Message contained a URL that Nicanor did not try to convert to a sticker",
-					);
-				}
-			}
-
-			// Commands (and the default help reply) are DM-only.
-			if (isGroup) {
-				return;
-			}
-
-			await commandRouter.handle(context, text);
-		} catch (error) {
-			logger.error(error, "Error processing text message");
-			if (isGroup) {
-				await context.sendText("Não consegui processar essa mensagem.");
-			}
-		}
+	bot.onMessage(async (message) => {
+		await handleInboundMessage(message, commandRouter);
 	});
 
-	client.onStickerMessage(async ({ jid, socket, stickerBytes, audioBytes, isGroup, sourceMessage }) => {
-		const context = buildContext(socket, jid, isGroup, sourceMessage);
-
-		context.logger
-			.child({ class: "message-events" })
-			.info(
-				{ stickerByteLength: stickerBytes.length, audioByteLength: audioBytes?.length ?? 0 },
-				"Received sticker message",
-			);
-
-		try {
-			await saveSticker({ ...context, sticker: stickerBytes, audio: audioBytes });
-		} catch (error) {
-			logger.error(error, "Error processing sticker message");
-		}
-	});
-
-	client.onImageMessage(async ({ jid, socket, imageBytes, isGroup, sourceMessage }) => {
-		const context = buildContext(socket, jid, isGroup, sourceMessage);
-
-		context.logger
-			.child({ class: "message-events" })
-			.info({ imageByteLength: imageBytes.length, isGroup }, "Received image message");
-
-		try {
-			await saveImageAsSticker({ ...context, image: imageBytes });
-		} catch (error) {
-			logger.error(error, "Error processing image message");
-			if (isGroup) {
-				await context.sendText("Não consegui converter esta imagem para figurinha.");
-			}
-		}
-	});
-
-	client.onGifMessage(async ({ jid, socket, gifBytes, gifInputExt, isGroup, sourceMessage }) => {
-		const context = buildContext(socket, jid, isGroup, sourceMessage);
-
-		context.logger
-			.child({ class: "message-events" })
-			.info(
-				{ gifByteLength: gifBytes.length, gifInputExt, isGroup },
-				gifInputExt === "gif" ? "Received gif document message" : "Received gif playback message",
-			);
-
-		try {
-			await saveGifAsSticker({ ...context, gif: gifBytes, gifInputExt });
-		} catch (error) {
-			logger.error(error, "Error processing gif message");
-			await context.sendText("Não consegui converter este GIF para figurinha.");
-		}
-	});
-
-	client.onVideoMessage(async ({ jid, socket, videoBytes, circular, isGroup, sourceMessage }) => {
-		const context = buildContext(socket, jid, isGroup, sourceMessage);
-
-		context.logger
-			.child({ class: "message-events" })
-			.info({ videoByteLength: videoBytes.length, circular, isGroup }, "Received video message");
-
-		try {
-			await saveVideoToSticker({ ...context, video: videoBytes, circular });
-		} catch (error) {
-			logger.error(error, "Error processing video message");
-			await context.sendText("Não consegui converter este vídeo para figurinha.");
-		}
-	});
+	await bot.connect();
 }

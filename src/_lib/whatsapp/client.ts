@@ -13,44 +13,12 @@ import {
 	type WASocket,
 } from "baileys";
 import PQueue from "p-queue";
-import qrcode from "qrcode-terminal";
 
-import { closeSentry } from "../../instrument.js";
 import { logger } from "../logger.js";
 
 const RECENT_OUTBOUND_TTL_MS = 10 * 60 * 1000;
 
-export type MessageContext = {
-	jid: string;
-	socket: WASocket;
-	isGroup: boolean;
-	sourceMessage: WAMessage;
-};
-
-type TextMessageEvent = MessageContext & { text: string };
-type StickerMessageEvent = MessageContext & {
-	stickerBytes: Buffer;
-	/** Optional Opus audio attached to the sticker. */
-	audioBytes?: Buffer;
-};
-type ImageMessageEvent = MessageContext & { imageBytes: Buffer };
-type GifMessageEvent = MessageContext & {
-	gifBytes: Buffer;
-	gifInputExt: "mp4" | "gif";
-};
-type VideoMessageEvent = MessageContext & { videoBytes: Buffer; circular?: boolean };
-
-type MessageEventHandler<T> = (event: T) => void | Promise<void>;
-
-export type WhatsAppClient = {
-	onTextMessage: (cb: MessageEventHandler<TextMessageEvent>) => void;
-	onStickerMessage: (cb: MessageEventHandler<StickerMessageEvent>) => void;
-	onImageMessage: (cb: MessageEventHandler<ImageMessageEvent>) => void;
-	onGifMessage: (cb: MessageEventHandler<GifMessageEvent>) => void;
-	onVideoMessage: (cb: MessageEventHandler<VideoMessageEvent>) => void;
-	shutdown: () => void;
-};
-
+const DEFAULT_AUTH_DIR = "auth_info";
 const DEFAULT_MAX_RETRIES = 10;
 const DEFAULT_BASE_DELAY_MS = 2_000;
 
@@ -62,6 +30,69 @@ const MAX_MEDIA_SIZE_BYTES = {
 	ptv: 16 * 1024 * 1024,
 	document: 8 * 1024 * 1024,
 	audio: 1 * 1024 * 1024,
+};
+
+export type ReplyHandle = {
+	text: (body: string) => Promise<void>;
+	sticker: (bytes: Buffer, audio?: Buffer) => Promise<void>;
+	image: (bytes: Buffer) => Promise<void>;
+	gif: (bytes: Buffer) => Promise<void>;
+	video: (bytes: Buffer) => Promise<void>;
+};
+
+export type Session = {
+	chatId: string;
+	senderId: string;
+	isGroup: boolean;
+	mentioned: boolean;
+	reply: ReplyHandle;
+};
+
+export type QuotedMedia =
+	| { type: "image"; image: Buffer; caption?: string }
+	| { type: "gif"; gif: Buffer; gifInputExt: "mp4" | "gif"; caption?: string }
+	| { type: "video"; video: Buffer; circular?: boolean; caption?: string };
+
+export type QuotedMediaRef = {
+	download: () => Promise<QuotedMedia | null>;
+};
+
+export type InboundMessage = Session &
+	(
+		| { type: "text"; text: string; quotedMedia?: QuotedMediaRef }
+		| { type: "sticker"; sticker: Buffer; audio?: Buffer }
+		| { type: "image"; image: Buffer; caption?: string }
+		| { type: "gif"; gif: Buffer; gifInputExt: "mp4" | "gif"; caption?: string }
+		| { type: "video"; video: Buffer; circular?: boolean; caption?: string }
+	);
+
+export type DisconnectedEvent = {
+	reason: unknown;
+	willRetry: boolean;
+};
+
+export type WhatsAppBotEventMap = {
+	qr: string;
+	ready: undefined;
+	disconnected: DisconnectedEvent;
+};
+
+type MessageHandler = (message: InboundMessage) => void | Promise<void>;
+
+export type WhatsAppBot = {
+	on: <E extends keyof WhatsAppBotEventMap>(
+		event: E,
+		handler: WhatsAppBotEventMap[E] extends undefined ? () => void : (payload: WhatsAppBotEventMap[E]) => void,
+	) => void;
+	onMessage: (handler: MessageHandler) => void;
+	connect: () => Promise<void>;
+	shutdown: () => void;
+};
+
+type CreateWhatsAppBotOptions = {
+	authDir?: string;
+	maxRetries?: number;
+	baseDelayMs?: number;
 };
 
 function isGroupJid(jid: string): boolean {
@@ -93,6 +124,13 @@ function isBotMentioned(socket: WASocket, mentionedJid?: string[] | null): boole
 	return mentionedJid.some((jid) => mine.has(normalizeJid(jid)));
 }
 
+function senderIdFor(msg: WAMessage, chatId: string, isGroup: boolean): string {
+	if (!isGroup) return chatId;
+
+	const participant = msg.key.participantAlt ?? msg.key.participant;
+	return participant ?? chatId;
+}
+
 function getMessageContextInfo(message: proto.IMessage): proto.IContextInfo | undefined | null {
 	return (
 		message.extendedTextMessage?.contextInfo ??
@@ -102,6 +140,16 @@ function getMessageContextInfo(message: proto.IMessage): proto.IContextInfo | un
 		message.documentMessage?.contextInfo ??
 		message.stickerMessage?.contextInfo
 	);
+}
+
+function mediaCaption(message: proto.IMessage): string | undefined {
+	const caption =
+		message.imageMessage?.caption ??
+		message.videoMessage?.caption ??
+		message.ptvMessage?.caption ??
+		message.documentMessage?.caption;
+
+	return caption || undefined;
 }
 
 function isGifDocumentFile(doc: proto.Message.IDocumentMessage): boolean {
@@ -126,6 +174,17 @@ function isViewOnceMessage(message: proto.IMessage | null | undefined): boolean 
 function isViewOnceWaMessage(msg: WAMessage): boolean {
 	if (msg.key?.isViewOnce) return true;
 	return isViewOnceMessage(msg.message);
+}
+
+function hasQuotedMediaPayload(raw: proto.IMessage): boolean {
+	const message = extractMessageContent(raw) ?? raw;
+
+	return Boolean(
+		message.imageMessage ||
+			message.videoMessage ||
+			message.ptvMessage ||
+			(message.documentMessage && isGifDocumentFile(message.documentMessage)),
+	);
 }
 
 async function downloadMediaToBuffer(
@@ -155,15 +214,16 @@ async function downloadMediaToBuffer(
 }
 
 type DownloadedMedia =
-	| { kind: "image"; imageBytes: Buffer }
-	| { kind: "gif"; gifBytes: Buffer; gifInputExt: "mp4" | "gif" }
-	| { kind: "video"; videoBytes: Buffer; circular?: boolean };
+	| { kind: "image"; imageBytes: Buffer; caption?: string }
+	| { kind: "gif"; gifBytes: Buffer; gifInputExt: "mp4" | "gif"; caption?: string }
+	| { kind: "video"; videoBytes: Buffer; circular?: boolean; caption?: string };
 
 async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedia | null> {
 	const message = extractMessageContent(raw) ?? raw;
+	const caption = mediaCaption(message);
 
 	if (message.imageMessage) {
-		return { kind: "image", imageBytes: await downloadMediaToBuffer(message.imageMessage, "image") };
+		return { kind: "image", imageBytes: await downloadMediaToBuffer(message.imageMessage, "image"), caption };
 	}
 
 	if (message.videoMessage?.gifPlayback === true) {
@@ -171,11 +231,12 @@ async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedi
 			kind: "gif",
 			gifBytes: await downloadMediaToBuffer(message.videoMessage, "gif"),
 			gifInputExt: "mp4",
+			caption,
 		};
 	}
 
 	if (message.videoMessage) {
-		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.videoMessage, "video") };
+		return { kind: "video", videoBytes: await downloadMediaToBuffer(message.videoMessage, "video"), caption };
 	}
 
 	// Video notes (PTV): same bytes as video, but crop/mask to a filled circle for stickers.
@@ -184,6 +245,7 @@ async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedi
 			kind: "video",
 			videoBytes: await downloadMediaToBuffer(message.ptvMessage, "ptv"),
 			circular: true,
+			caption,
 		};
 	}
 
@@ -192,41 +254,46 @@ async function downloadMessageMedia(raw: proto.IMessage): Promise<DownloadedMedi
 			kind: "gif",
 			gifBytes: await downloadMediaToBuffer(message.documentMessage, "document"),
 			gifInputExt: "gif",
+			caption,
 		};
 	}
 
 	return null;
 }
 
-function startsWithCommand(text: string): boolean {
-	return text.trimStart().startsWith("!");
+function quotedMediaFromDownload(media: DownloadedMedia): QuotedMedia {
+	if (media.kind === "image") {
+		return { type: "image", image: media.imageBytes, caption: media.caption };
+	}
+
+	if (media.kind === "gif") {
+		return { type: "gif", gif: media.gifBytes, gifInputExt: media.gifInputExt, caption: media.caption };
+	}
+
+	return { type: "video", video: media.videoBytes, circular: media.circular, caption: media.caption };
 }
 
-type CreateWhatsAppClientOptions = {
-	maxRetries?: number;
-	baseDelayMs?: number;
-};
-
-export async function createWhatsAppClient({
+export function createWhatsAppBot({
+	authDir = DEFAULT_AUTH_DIR,
 	maxRetries = DEFAULT_MAX_RETRIES,
 	baseDelayMs = DEFAULT_BASE_DELAY_MS,
-}: CreateWhatsAppClientOptions = {}): Promise<WhatsAppClient> {
-	const { version } = await fetchLatestBaileysVersion();
-	const { state, saveCreds } = await useMultiFileAuthState("auth_info");
-
-	logger.info(`Using WA version ${version.join(".")}`);
-
+}: CreateWhatsAppBotOptions = {}): WhatsAppBot {
 	let shuttingDown = false;
 	let retryCount = 0;
 	let currentSocket: WASocket | null = null;
-
-	let onText: MessageEventHandler<TextMessageEvent> | null = null;
-	let onSticker: MessageEventHandler<StickerMessageEvent> | null = null;
-	let onImage: MessageEventHandler<ImageMessageEvent> | null = null;
-	let onGif: MessageEventHandler<GifMessageEvent> | null = null;
-	let onVideo: MessageEventHandler<VideoMessageEvent> | null = null;
-
 	let connectedAt = 0;
+	let openedOnce = false;
+	let connecting = false;
+
+	let onQr: ((qr: string) => void) | null = null;
+	let onReady: (() => void) | null = null;
+	let onDisconnected: ((event: DisconnectedEvent) => void) | null = null;
+	let onMessageHandler: MessageHandler | null = null;
+	const handlerWaiters: Array<() => void> = [];
+
+	let connectResolve: (() => void) | null = null;
+	let connectReject: ((err: Error) => void) | null = null;
+	let connectPromise: Promise<void> | null = null;
 
 	const incomingQueuesByJid = new Map<string, PQueue>();
 	const groupCache = new Map<string, GroupMetadata>();
@@ -286,11 +353,7 @@ export async function createWhatsAppClient({
 
 		const message = extractMessageContent(raw) ?? raw;
 		const text = message.conversation ?? message.extendedTextMessage?.text;
-		const caption =
-			message.imageMessage?.caption ??
-			message.videoMessage?.caption ??
-			message.ptvMessage?.caption ??
-			message.documentMessage?.caption;
+		const caption = mediaCaption(message);
 
 		return (
 			!!message.stickerMessage ||
@@ -303,14 +366,98 @@ export async function createWhatsAppClient({
 		);
 	}
 
+	async function waitForMessageHandler(): Promise<MessageHandler> {
+		if (onMessageHandler) return onMessageHandler;
+
+		await new Promise<void>((resolve) => {
+			handlerWaiters.push(resolve);
+		});
+
+		if (!onMessageHandler) {
+			throw new Error("Message handler detached before delivery");
+		}
+
+		return onMessageHandler;
+	}
+
+	function createReplyHandle(chatId: string, isGroup: boolean, sourceMessage: WAMessage): ReplyHandle {
+		const quotedOptions = isGroup
+			? {
+					quoted: {
+						key: {
+							remoteJid: sourceMessage.key.remoteJid,
+							id: sourceMessage.key.id,
+							fromMe: sourceMessage.key.fromMe,
+							participant: sourceMessage.key.participant,
+						},
+						message: sourceMessage.message,
+					},
+				}
+			: undefined;
+
+		async function send(
+			content: Parameters<WASocket["sendMessage"]>[1],
+			logFields: Record<string, unknown>,
+			logMsg: string,
+		): Promise<void> {
+			const socket = currentSocket;
+			if (!socket) {
+				throw new Error("WhatsApp socket is not connected");
+			}
+
+			logger.info({ ...logFields, chatId, isGroup }, logMsg);
+
+			try {
+				await socket.sendMessage(chatId, content, quotedOptions);
+			} catch (error) {
+				if (!quotedOptions) throw error;
+
+				logger.warn({ err: error, chatId }, "Quoted group send failed, retrying without quote");
+				await socket.sendMessage(chatId, content);
+			}
+		}
+
+		return {
+			text: async (body: string) => {
+				await send({ text: body }, { text: body }, "Sending text");
+			},
+			sticker: async (bytes: Buffer, audio?: Buffer) => {
+				if (audio?.length) {
+					await send(
+						{ sticker: bytes, sound: audio },
+						{ stickerByteLength: bytes.length, audioByteLength: audio.length },
+						"Sending sticker with sound",
+					);
+					return;
+				}
+
+				await send({ sticker: bytes }, { stickerByteLength: bytes.length }, "Sending sticker");
+			},
+			image: async (bytes: Buffer) => {
+				await send({ image: bytes }, { imageByteLength: bytes.length }, "Sending image");
+			},
+			gif: async (bytes: Buffer) => {
+				await send({ video: bytes, gifPlayback: true }, { gifByteLength: bytes.length }, "Sending gif playback");
+			},
+			video: async (bytes: Buffer) => {
+				await send({ video: bytes, mimetype: "video/mp4" }, { videoByteLength: bytes.length }, "Sending video");
+			},
+		};
+	}
+
+	async function deliver(message: InboundMessage): Promise<void> {
+		const handler = await waitForMessageHandler();
+		await handler(message);
+	}
+
 	async function handleIncomingMessage(msg: WAMessage): Promise<void> {
 		const socket = currentSocket;
 		if (!socket) return;
 
 		try {
-			const jid = getRemoteIncomingJid(msg);
+			const chatId = getRemoteIncomingJid(msg);
 
-			if (!jid) return;
+			if (!chatId) return;
 
 			if (!msg.message) return;
 
@@ -320,99 +467,96 @@ export async function createWhatsAppClient({
 			// extractMessageContent unwraps audioStickerMessage into stickerMessage (+ optional audioMessage).
 			const message = extractMessageContent(msg.message) ?? msg.message;
 			const contextInfo = getMessageContextInfo(message);
-			const isGroup = isGroupJid(jid);
-			const mentionedBot = isBotMentioned(socket, contextInfo?.mentionedJid);
-			const isStickerLike = Boolean(message.stickerMessage);
-
-			// Stickers stay DM-only. Everything else: DMs always, groups only when @mentioned.
-			if (isStickerLike) {
-				if (isGroup) return;
-			} else if (isGroup && !mentionedBot) {
-				return;
-			}
+			const isGroup = isGroupJid(chatId);
+			const mentioned = isBotMentioned(socket, contextInfo?.mentionedJid);
+			const senderId = senderIdFor(msg, chatId, isGroup);
 
 			// Warm group metadata before handlers send — avoids a live IQ on every sendMessage.
 			if (isGroup) {
-				await ensureGroupMetadata(socket, jid);
+				await ensureGroupMetadata(socket, chatId);
 			}
 
-			const base: MessageContext = { jid, socket, isGroup, sourceMessage: msg };
-			const text = message.conversation ?? message.extendedTextMessage?.text;
+			const session: Session = {
+				chatId,
+				senderId,
+				isGroup,
+				mentioned,
+				reply: createReplyHandle(chatId, isGroup, msg),
+			};
 
 			if (message.stickerMessage) {
-				const stickerBytes = await downloadMediaToBuffer(message.stickerMessage, "sticker");
-				const audioBytes = message.stickerMessage.audioMessage
+				const sticker = await downloadMediaToBuffer(message.stickerMessage, "sticker");
+				const audio = message.stickerMessage.audioMessage
 					? await downloadMediaToBuffer(message.stickerMessage.audioMessage, "audio")
 					: undefined;
 
-				await Promise.resolve(onSticker?.({ ...base, stickerBytes, audioBytes }));
+				await deliver({ ...session, type: "sticker", sticker, audio });
 				return;
-			}
-
-			async function dispatchMedia(media: DownloadedMedia): Promise<void> {
-				if (media.kind === "image") {
-					await Promise.resolve(onImage?.({ ...base, imageBytes: media.imageBytes }));
-					return;
-				}
-
-				if (media.kind === "gif") {
-					await Promise.resolve(onGif?.({ ...base, gifBytes: media.gifBytes, gifInputExt: media.gifInputExt }));
-					return;
-				}
-
-				await Promise.resolve(onVideo?.({ ...base, videoBytes: media.videoBytes, circular: media.circular }));
 			}
 
 			const directMedia = await downloadMessageMedia(message);
 
 			if (directMedia) {
-				await dispatchMedia(directMedia);
+				if (directMedia.kind === "image") {
+					await deliver({
+						...session,
+						type: "image",
+						image: directMedia.imageBytes,
+						caption: directMedia.caption,
+					});
+					return;
+				}
+
+				if (directMedia.kind === "gif") {
+					await deliver({
+						...session,
+						type: "gif",
+						gif: directMedia.gifBytes,
+						gifInputExt: directMedia.gifInputExt,
+						caption: directMedia.caption,
+					});
+					return;
+				}
+
+				await deliver({
+					...session,
+					type: "video",
+					video: directMedia.videoBytes,
+					circular: directMedia.circular,
+					caption: directMedia.caption,
+				});
 				return;
 			}
 
+			const text = message.conversation ?? message.extendedTextMessage?.text;
 			if (!text) return;
 
-			// Reply-to-media: treat quoted media like a normal media message. In DMs, !commands
-			// still win; in groups commands are disabled so quoted media always wins.
-			if (
-				contextInfo?.quotedMessage &&
-				!isViewOnceMessage(contextInfo.quotedMessage) &&
-				(isGroup || !startsWithCommand(text))
-			) {
-				try {
-					const quotedMedia = await downloadMessageMedia(contextInfo.quotedMessage);
+			const quoted = contextInfo?.quotedMessage;
+			const quotedMedia: QuotedMediaRef | undefined =
+				quoted && !isViewOnceMessage(quoted) && hasQuotedMediaPayload(quoted)
+					? {
+							download: async () => {
+								const downloaded = await downloadMessageMedia(quoted);
+								return downloaded ? quotedMediaFromDownload(downloaded) : null;
+							},
+						}
+					: undefined;
 
-					if (quotedMedia) {
-						await dispatchMedia(quotedMedia);
-						return;
-					}
-				} catch (err) {
-					logger.warn(err, "Failed to download quoted media");
-				}
-			}
-
-			// Groups: no !commands (text handler also enforces this).
-			if (isGroup && startsWithCommand(text)) {
-				return;
-			}
-
-			await Promise.resolve(onText?.({ ...base, text }));
+			await deliver({ ...session, type: "text", text, quotedMedia });
 		} catch (err) {
 			logger.error(err, "Error processing incoming message");
 		}
 	}
 
-	async function reportFatalAndExit(error: unknown, logMessage: string): Promise<void> {
-		logger.error(error, logMessage);
-		await closeSentry();
-		process.exit(1);
+	function emitDisconnected(reason: unknown, willRetry: boolean) {
+		onDisconnected?.({ reason, willRetry });
 	}
 
-	let bootResolve: () => void;
-	let bootReject: (err: Error) => void;
-	let booted = false;
-
-	function connectSocket() {
+	async function connectSocket(
+		state: Awaited<ReturnType<typeof useMultiFileAuthState>>["state"],
+		saveCreds: () => Promise<void>,
+		version: [number, number, number],
+	) {
 		const socket = makeWASocket({
 			auth: {
 				creds: state.creds,
@@ -462,7 +606,7 @@ export async function createWhatsAppClient({
 			const { connection, lastDisconnect, qr } = update;
 
 			if (qr) {
-				qrcode.generate(qr, { small: true });
+				onQr?.(qr);
 			}
 
 			if (connection === "open") {
@@ -482,9 +626,13 @@ export async function createWhatsAppClient({
 						logger.warn(err, "Failed to prefetch participating groups");
 					});
 
-				if (!booted) {
-					booted = true;
-					bootResolve();
+				onReady?.();
+
+				if (!openedOnce) {
+					openedOnce = true;
+					connectResolve?.();
+					connectResolve = null;
+					connectReject = null;
 				}
 			}
 
@@ -495,10 +643,16 @@ export async function createWhatsAppClient({
 
 				if (statusCode === DisconnectReason.loggedOut) {
 					const error = lastDisconnect?.error ?? new Error("Logged out from WhatsApp.");
+					const reason = error instanceof Error ? error : new Error("Logged out");
 
-					if (!booted) return bootReject(error instanceof Error ? error : new Error("Logged out"));
+					if (!openedOnce) {
+						connectReject?.(reason);
+						connectResolve = null;
+						connectReject = null;
+						return;
+					}
 
-					void reportFatalAndExit(error, "Logged out from WhatsApp.");
+					emitDisconnected(reason, false);
 					return;
 				}
 
@@ -507,20 +661,27 @@ export async function createWhatsAppClient({
 				if (retryCount > maxRetries) {
 					const message = `Failed to connect after ${maxRetries} retries`;
 					const error = lastDisconnect?.error ?? new Error(message);
+					const reason = error instanceof Error ? error : new Error(message);
 
-					if (!booted) {
-						return bootReject(error instanceof Error ? error : new Error(message));
+					if (!openedOnce) {
+						connectReject?.(reason);
+						connectResolve = null;
+						connectReject = null;
+						return;
 					}
 
-					void reportFatalAndExit(error, `${message}. Exiting.`);
+					emitDisconnected(reason, false);
 					return;
 				}
 
 				const delay = Math.min(baseDelayMs * 2 ** (retryCount - 1), 60_000);
 
 				logger.info(`Retry ${retryCount}/${maxRetries} in ${(delay / 1000).toFixed(0)}s...`);
+				emitDisconnected(lastDisconnect?.error ?? new Error("WhatsApp connection closed"), true);
 
-				setTimeout(connectSocket, delay);
+				setTimeout(() => {
+					void connectSocket(state, saveCreds, version);
+				}, delay);
 			}
 		});
 
@@ -545,27 +706,51 @@ export async function createWhatsAppClient({
 		});
 	}
 
-	await new Promise<void>((resolve, reject) => {
-		bootResolve = resolve;
-		bootReject = reject;
-		connectSocket();
-	});
-
 	return {
-		onTextMessage: (cb) => {
-			onText = cb;
+		on: (event, handler) => {
+			if (event === "qr") {
+				onQr = handler as (qr: string) => void;
+				return;
+			}
+
+			if (event === "ready") {
+				onReady = handler as () => void;
+				return;
+			}
+
+			onDisconnected = handler as (payload: DisconnectedEvent) => void;
 		},
-		onStickerMessage: (cb) => {
-			onSticker = cb;
+		onMessage: (handler) => {
+			onMessageHandler = handler;
+			for (const resolve of handlerWaiters) resolve();
+			handlerWaiters.length = 0;
 		},
-		onImageMessage: (cb) => {
-			onImage = cb;
-		},
-		onGifMessage: (cb) => {
-			onGif = cb;
-		},
-		onVideoMessage: (cb) => {
-			onVideo = cb;
+		connect: async () => {
+			if (connectPromise) return connectPromise;
+			if (connecting) return connectPromise ?? Promise.resolve();
+
+			connecting = true;
+
+			connectPromise = (async () => {
+				const { version } = await fetchLatestBaileysVersion();
+				const { state, saveCreds } = await useMultiFileAuthState(authDir);
+
+				logger.info(`Using WA version ${version.join(".")}`);
+
+				await new Promise<void>((resolve, reject) => {
+					connectResolve = resolve;
+					connectReject = reject;
+					void connectSocket(state, saveCreds, version);
+				});
+			})();
+
+			try {
+				await connectPromise;
+			} catch (error) {
+				connectPromise = null;
+				connecting = false;
+				throw error;
+			}
 		},
 		shutdown: () => {
 			shuttingDown = true;

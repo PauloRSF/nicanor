@@ -120,11 +120,11 @@ export async function socialMediaToSticker(context: CommandParams<Context>): Pro
 		logger.info({ platform, source, mediaType, byteLength: bytes.length }, "Converting social media to sticker");
 
 		if (mediaType === "image") {
-			await saveImageAsSticker({ ...context, image: bytes });
+			await saveImageAsSticker(context, { image: bytes });
 			return;
 		}
 
-		await saveGifAsSticker({ ...context, gif: bytes, gifInputExt: "mp4" });
+		await saveGifAsSticker(context, { gif: bytes, gifInputExt: "mp4" });
 	} catch (error) {
 		const userMessage =
 			error instanceof SocialDownloadError

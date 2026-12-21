@@ -5,16 +5,16 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import sharp from "sharp";
-
-import { convertAnimatedStickerToGifPlayback } from "../../gifs/conversion.js";
-import { convertGifToWebp } from "../../gifs/pool.js";
-import type { AnimatedWebpFit } from "../ffmpeg.js";
-import { ffmpegPath, getExtractStickerSoundOptions } from "../ffmpeg.js";
-import { logger } from "../logger.js";
+import type { AnimatedWebpFit } from "../_lib/ffmpeg.js";
+import { ffmpegPath, getExtractStickerSoundOptions } from "../_lib/ffmpeg.js";
+import { logger } from "../_lib/logger.js";
+import { convertAnimatedStickerToGifPlayback } from "../gifs/conversion.js";
+import { convertGifToWebp } from "../gifs/pool.js";
+import { STICKER_SIZE } from "./size.js";
 
 const execFileAsync = promisify(execFile);
 
-export const STICKER_SIZE = 512;
+export { STICKER_SIZE };
 
 export async function isAnimatedSticker(stickerBytes: Buffer): Promise<boolean> {
 	const { pages } = await sharp(stickerBytes).metadata();
