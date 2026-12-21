@@ -17,7 +17,7 @@ import {
 	tagSticker,
 } from "../sticker/commands.js";
 import { isStickerTaggingEnabled, toggleStickerTagging } from "../user-settings/index.js";
-import { acceptsNicanorMessage, shouldDropGroupCommand, shouldTreatQuotedMediaAsMedia } from "./policy.js";
+import { shouldAcceptMessage, shouldDropGroupCommand, shouldTreatQuotedMediaAsMedia } from "./policy.js";
 import type { Context } from "./types.js";
 
 const TAGGING_DISABLED_REPLY = "A marcação de tags está desativada. Use *!habilitartags* para ativá-la.";
@@ -123,7 +123,7 @@ async function handleInboundMessage(
 	message: InboundMessage,
 	commandRouter: ReturnType<typeof CommandRouter<Context>>,
 ): Promise<void> {
-	if (!acceptsNicanorMessage(message)) return;
+	if (!shouldAcceptMessage(message)) return;
 
 	const context = toContext(message);
 	const eventsLogger = context.logger.child({ class: "message-events" });
