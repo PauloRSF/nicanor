@@ -1,5 +1,9 @@
 export type CommandParams<TContext> = TContext & { args: string[] };
 
+export function startsWithCommand(text: string): boolean {
+	return text.trimStart().startsWith("!");
+}
+
 type CommandOptions<TContext> = {
 	command: string[];
 	help: string;

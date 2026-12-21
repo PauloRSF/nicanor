@@ -8,10 +8,9 @@ import sharp from "sharp";
 
 import { type AnimatedWebpFit, ffmpegPath, getAnimatedWebpOptions, getGifToMp4Options } from "../_lib/ffmpeg.js";
 import { logger as rootLogger } from "../_lib/logger.js";
+import { STICKER_SIZE } from "../sticker/size.js";
 
 const execFileAsync = promisify(execFile);
-
-const STICKER_SIZE = 512;
 
 type ConversionParams = {
 	quality: number;
