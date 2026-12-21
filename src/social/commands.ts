@@ -92,6 +92,11 @@ export async function downloadSocialMediaCommand({
 			await sendVideo(bytes);
 		}
 	} catch (error) {
+		if (error instanceof DownloadFailedError) {
+			logger.error(error, "Failed to download social media");
+			return await sendText(socialDownloadUserMessage(error));
+		}
+
 		if (error instanceof SocialDownloadError) {
 			return await sendText(socialDownloadUserMessage(error));
 		}
@@ -120,6 +125,11 @@ export async function socialMediaToSticker(context: CommandParams<Context>): Pro
 
 		await saveGifAsSticker({ ...context, gif: bytes, gifInputExt: "mp4" });
 	} catch (error) {
+		if (error instanceof DownloadFailedError) {
+			logger.error(error, "Failed to convert social media to sticker");
+			return await sendText(socialDownloadUserMessage(error));
+		}
+
 		if (error instanceof SocialDownloadError) {
 			return await sendText(socialDownloadUserMessage(error));
 		}

@@ -15,6 +15,7 @@ import {
 import PQueue from "p-queue";
 import qrcode from "qrcode-terminal";
 
+import { closeSentry } from "../../instrument.js";
 import { logger } from "../logger.js";
 
 const RECENT_OUTBOUND_TTL_MS = 10 * 60 * 1000;
@@ -401,6 +402,12 @@ export async function createWhatsAppClient({
 		}
 	}
 
+	async function reportFatalAndExit(error: unknown, logMessage: string): Promise<void> {
+		logger.error(error, logMessage);
+		await closeSentry();
+		process.exit(1);
+	}
+
 	let bootResolve: () => void;
 	let bootReject: (err: Error) => void;
 	let booted = false;
@@ -487,23 +494,26 @@ export async function createWhatsAppClient({
 				const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode;
 
 				if (statusCode === DisconnectReason.loggedOut) {
-					logger.error("Logged out from WhatsApp.");
+					const error = lastDisconnect?.error ?? new Error("Logged out from WhatsApp.");
 
-					if (!booted) return bootReject(new Error("Logged out"));
-					else process.exit(1);
+					if (!booted) return bootReject(error instanceof Error ? error : new Error("Logged out"));
+
+					void reportFatalAndExit(error, "Logged out from WhatsApp.");
+					return;
 				}
 
 				retryCount++;
 
 				if (retryCount > maxRetries) {
 					const message = `Failed to connect after ${maxRetries} retries`;
+					const error = lastDisconnect?.error ?? new Error(message);
 
 					if (!booted) {
-						return bootReject(new Error(message));
-					} else {
-						logger.error(`${message}. Exiting.`);
-						process.exit(1);
+						return bootReject(error instanceof Error ? error : new Error(message));
 					}
+
+					void reportFatalAndExit(error, `${message}. Exiting.`);
+					return;
 				}
 
 				const delay = Math.min(baseDelayMs * 2 ** (retryCount - 1), 60_000);

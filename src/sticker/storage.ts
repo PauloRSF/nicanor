@@ -1,3 +1,4 @@
+import { logger } from "../_lib/logger.js";
 import { supabase } from "../_lib/supabase.js";
 import type { Sticker } from "./model.js";
 
@@ -69,7 +70,10 @@ export const StickerStorage = {
 	exists: async (hash: Sticker["hash"]): Promise<boolean> => {
 		const { data, error } = await supabase.storage.from(BUCKET).list("", { search: webpPath(hash), limit: 1 });
 
-		if (error) return false;
+		if (error) {
+			logger.error(error, `Failed to check sticker file ${hash}`);
+			return false;
+		}
 
 		return (data ?? []).some((f) => f.name === webpPath(hash));
 	},
@@ -77,7 +81,10 @@ export const StickerStorage = {
 	hasAudio: async (hash: Sticker["hash"]): Promise<boolean> => {
 		const { data, error } = await supabase.storage.from(BUCKET).list("", { search: audioPath(hash), limit: 1 });
 
-		if (error) return false;
+		if (error) {
+			logger.error(error, `Failed to check sticker audio ${hash}`);
+			return false;
+		}
 
 		return (data ?? []).some((f) => f.name === audioPath(hash));
 	},

@@ -78,7 +78,7 @@ export async function downloadSocialMedia(url: string, logger: Logger): Promise<
 				log.info({ source: "yt-dlp", mediaType, byteLength: bytes.length }, "Downloaded social media");
 				return { bytes, platform, source: "yt-dlp", mediaType };
 			} catch (ytDlpError) {
-				log.error(ytDlpError, "yt-dlp social download failed");
+				log.warn(ytDlpError, "yt-dlp social download failed");
 
 				if (thirdPartyError instanceof SocialDownloadError) {
 					throw thirdPartyError;
@@ -103,7 +103,7 @@ export async function downloadSocialMedia(url: string, logger: Logger): Promise<
 		log.info({ source: "yt-dlp", mediaType, byteLength: bytes.length }, "Downloaded social media");
 		return { bytes, platform, source: "yt-dlp", mediaType };
 	} catch (ytDlpError) {
-		log.error(ytDlpError, "yt-dlp social download failed");
+		log.warn(ytDlpError, "yt-dlp social download failed");
 
 		if (ytDlpError instanceof SocialDownloadError) {
 			throw ytDlpError;

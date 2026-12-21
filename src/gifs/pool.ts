@@ -58,6 +58,7 @@ export const gifConversionWorkerPool = {
 				filename: workerEntryFile(),
 				maxThreads: poolSize,
 				minThreads: 0,
+				execArgv: process.execArgv,
 			});
 
 			logger.info({ poolSize }, "GIF conversion worker pool initialized");
