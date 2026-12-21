@@ -3,4 +3,6 @@ dist/
 bin/
 auth_info/
 .env
+secrets.env.dec
+keys.txt
 supabase/.temp/

@@ -12,6 +12,9 @@
 		"build": "tsc",
 		"start": "node dist/boot.js",
 		"deploy": "node scripts/deploy.mjs",
+		"secrets:decrypt": "node scripts/secrets.mjs decrypt",
+		"secrets:edit": "node scripts/secrets.mjs edit",
+		"secrets:check": "node scripts/secrets.mjs check",
 		"postinstall": "node scripts/install-yt-dlp.mjs",
 		"yt-dlp:update": "node scripts/install-yt-dlp.mjs --force"
   },

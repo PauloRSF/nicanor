@@ -31,9 +31,11 @@ run("git", ["push", "origin", "HEAD"]);
 		'export PATH="$GOPATH/bin:${ASDF_DATA_DIR:-$HOME/.asdf}/shims:$HOME/.local/bin:$PATH"',
 		`cd ${REMOTE_DIR}`,
 		"git pull --ff-only",
+		"node scripts/secrets.mjs check",
+		"node scripts/secrets.mjs decrypt",
 		"npm ci",
 		"npm run build",
-		`pm2 restart ${APP_NAME}`,
+		`pm2 restart ${APP_NAME} --update-env`,
 	].join("\n");
 
 console.log(`Deploying on ${HOST}:${REMOTE_DIR}...`);
