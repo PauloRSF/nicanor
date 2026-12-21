@@ -16,6 +16,20 @@ function logMessageFromArgs(args: unknown[]): string | undefined {
 	return undefined;
 }
 
+function extrasFromLogArgs(args: unknown[]): Record<string, unknown> | undefined {
+	const [first] = args;
+	if (!first || typeof first !== "object" || first instanceof Error) return undefined;
+
+	const extras: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(first as Record<string, unknown>)) {
+		if (key === "err" || key === "error") continue;
+		if (Buffer.isBuffer(value)) continue;
+		extras[key] = value;
+	}
+
+	return Object.keys(extras).length > 0 ? extras : undefined;
+}
+
 function errorFromLogArgs(args: unknown[]): Error {
 	const [first] = args;
 	const fallbackMessage = logMessageFromArgs(args) ?? "Logged error";
@@ -37,6 +51,12 @@ export function reportLoggedError(args: unknown[]): void {
 
 	const error = errorFromLogArgs(args);
 	const logMessage = logMessageFromArgs(args);
+	const extras = extrasFromLogArgs(args);
 
-	Sentry.captureException(error, logMessage ? { extra: { logMessage } } : undefined);
+	Sentry.captureException(error, {
+		extra: {
+			...(logMessage ? { logMessage } : {}),
+			...extras,
+		},
+	});
 }

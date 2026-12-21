@@ -23,7 +23,37 @@ function isTikTokHost(host: string): boolean {
 }
 
 function isInstagramPath(pathname: string): boolean {
-	return /^\/(p|reel|reels|tv)\//i.test(pathname);
+	return /^\/(p|reel|reels|tv|share)\//i.test(pathname);
+}
+
+export function isInstagramShareUrl(url: string): boolean {
+	try {
+		const parsed = new URL(url.includes("://") ? url : `https://${url}`);
+		const host = normalizeHost(parsed.hostname);
+		return (host === "instagram.com" || host === "instagr.am") && /^\/share\//i.test(parsed.pathname);
+	} catch {
+		return false;
+	}
+}
+
+export function extractHttpUrl(text: string): string | null {
+	const tokens = text.trim().split(/\s+/).filter(Boolean);
+
+	for (const token of tokens) {
+		const cleaned = stripTrailingPunctuation(token);
+		if (!cleaned) continue;
+
+		if (/^https?:\/\//i.test(cleaned)) return cleaned;
+
+		try {
+			const parsed = new URL(`https://${cleaned}`);
+			if (parsed.hostname.includes(".")) return parsed.toString();
+		} catch {
+			// Ignore tokens that are not URLs.
+		}
+	}
+
+	return null;
 }
 
 export function detectPlatform(url: string): SocialPlatform | null {

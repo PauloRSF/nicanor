@@ -17,6 +17,26 @@ export type ParsedInstagramUrl = {
 	imgIndex?: number;
 };
 
+const MOBILE_USER_AGENT =
+	"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+export async function resolveInstagramShareUrl(url: string): Promise<string> {
+	const response = await fetch(url, {
+		headers: {
+			"User-Agent": MOBILE_USER_AGENT,
+			Accept: "text/html",
+		},
+		redirect: "follow",
+	});
+
+	const resolved = response.url || url;
+	if (parseInstagramUrl(resolved)) {
+		return resolved;
+	}
+
+	throw new AccessFailedError("instagram", `Instagram share URL did not resolve to a post: ${resolved}`);
+}
+
 export function parseInstagramUrl(url: string): ParsedInstagramUrl | null {
 	const shortcode = extractShortcode(url);
 	if (!shortcode) {
