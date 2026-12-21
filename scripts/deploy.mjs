@@ -5,7 +5,7 @@ import { runSentry } from "./sentry-cli.mjs";
 const HOST = process.env.DEPLOY_HOST ?? "cenoura";
 const REMOTE_DIR = process.env.DEPLOY_DIR ?? "~/apps/nicanor";
 const APP_NAME = process.env.DEPLOY_APP ?? "nicanor";
-const ORG = "personal-rcy";
+const ORG = "paulorsf";
 const PROJECT = "nicanor";
 
 function run(command, args, options = {}) {
