@@ -92,17 +92,18 @@ export async function downloadSocialMediaCommand({
 			await sendVideo(bytes);
 		}
 	} catch (error) {
-		if (error instanceof DownloadFailedError) {
-			logger.error(error, "Failed to download social media");
-			return await sendText(socialDownloadUserMessage(error));
-		}
-
-		if (error instanceof SocialDownloadError) {
-			return await sendText(socialDownloadUserMessage(error));
-		}
-
-		logger.error(error, "Failed to download social media");
-		await sendText("Não consegui baixar a mídia.");
+		const userMessage =
+			error instanceof SocialDownloadError ? socialDownloadUserMessage(error) : "Não consegui baixar a mídia.";
+		logger.error(
+			{
+				err: error,
+				url,
+				errorName: error instanceof Error ? error.name : "UnknownError",
+				userMessage,
+			},
+			"Failed to download social media",
+		);
+		await sendText(userMessage);
 	}
 }
 
@@ -125,16 +126,19 @@ export async function socialMediaToSticker(context: CommandParams<Context>): Pro
 
 		await saveGifAsSticker({ ...context, gif: bytes, gifInputExt: "mp4" });
 	} catch (error) {
-		if (error instanceof DownloadFailedError) {
-			logger.error(error, "Failed to convert social media to sticker");
-			return await sendText(socialDownloadUserMessage(error));
-		}
-
-		if (error instanceof SocialDownloadError) {
-			return await sendText(socialDownloadUserMessage(error));
-		}
-
-		logger.error(error, "Failed to convert social media to sticker");
-		await sendText("Não consegui converter esta mídia para figurinha.");
+		const userMessage =
+			error instanceof SocialDownloadError
+				? socialDownloadUserMessage(error)
+				: "Não consegui converter esta mídia para figurinha.";
+		logger.error(
+			{
+				err: error,
+				url,
+				errorName: error instanceof Error ? error.name : "UnknownError",
+				userMessage,
+			},
+			"Failed to convert social media to sticker",
+		);
+		await sendText(userMessage);
 	}
 }

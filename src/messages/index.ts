@@ -4,7 +4,7 @@ import { type CommandParams, CommandRouter } from "../_lib/command-router.js";
 import { logger } from "../_lib/logger.js";
 import { createWhatsAppClient } from "../_lib/whatsapp/client.js";
 import { downloadSocialMediaCommand, socialMediaToSticker } from "../social/commands.js";
-import { extractSocialUrl } from "../social/detect.js";
+import { extractHttpUrl, extractSocialUrl } from "../social/detect.js";
 import {
 	deleteSticker,
 	saveGifAsSticker,
@@ -209,6 +209,14 @@ export async function init(): Promise<void> {
 				if (socialUrl) {
 					await socialMediaToSticker({ ...context, args: [socialUrl] });
 					return;
+				}
+
+				const candidateUrl = extractHttpUrl(text);
+				if (candidateUrl) {
+					context.logger.error(
+						{ text, candidateUrl, isGroup },
+						"Message contained a URL that Nicanor did not try to convert to a sticker",
+					);
 				}
 			}
 

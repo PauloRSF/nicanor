@@ -302,7 +302,7 @@ export async function saveVideoToSticker(context: SaveVideoToStickerParams): Pro
 	const { logger, video: videoBytes, sendText, circular = false } = context;
 
 	if (videoBytes.length === 0 || videoBytes.length > ONE_MB_IN_BYTES * 5) {
-		logger.warn({ videoByteLength: videoBytes.length }, "Video too large for animated sticker conversion");
+		logger.error({ videoByteLength: videoBytes.length }, "Video too large for animated sticker conversion");
 
 		await sendText("Esse vídeo é grande demais para virar figurinha animada (máximo de 5MB).");
 

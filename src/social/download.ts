@@ -1,8 +1,8 @@
 import { fetchUrlToBuffer } from "../_lib/fetch-url.js";
 import type { Logger } from "../_lib/logger.js";
-import { detectPlatform, type SocialPlatform } from "./detect.js";
+import { detectPlatform, isInstagramShareUrl, type SocialPlatform } from "./detect.js";
 import { DownloadFailedError, SocialDownloadError, UnsupportedUrlError } from "./errors.js";
-import { parseInstagramUrl, resolveInstagramMedia } from "./providers/instagram.js";
+import { parseInstagramUrl, resolveInstagramMedia, resolveInstagramShareUrl } from "./providers/instagram.js";
 import { resolveTikTokMedia } from "./providers/tiktok.js";
 import { resolveTwitterMedia } from "./providers/twitter.js";
 import { downloadWithYtDlp } from "./providers/yt-dlp.js";
@@ -48,20 +48,30 @@ function playlistItemFor(platform: SocialPlatform, url: string): number | undefi
 }
 
 export async function downloadSocialMedia(url: string, logger: Logger): Promise<SocialDownloadResult> {
-	const platform = detectPlatform(url);
+	let resolvedUrl = url;
+
+	if (isInstagramShareUrl(url)) {
+		try {
+			resolvedUrl = await resolveInstagramShareUrl(url);
+		} catch (error) {
+			logger.warn(error, "Failed to canonicalize Instagram share URL, using the original link");
+		}
+	}
+
+	const platform = detectPlatform(resolvedUrl) ?? detectPlatform(url);
 
 	if (!platform) {
 		throw new UnsupportedUrlError();
 	}
 
-	const playlistItem = playlistItemFor(platform, url);
-	const log = logger.child({ class: "social-download", platform, url, playlistItem });
+	const playlistItem = playlistItemFor(platform, resolvedUrl);
+	const log = logger.child({ class: "social-download", platform, url: resolvedUrl, originalUrl: url, playlistItem });
 
 	const skipThirdParty = platform === "instagram" && playlistItem !== undefined && playlistItem > 1;
 
 	if (!skipThirdParty) {
 		try {
-			const { mediaUrl, mediaType } = await resolveThirdParty(platform, url);
+			const { mediaUrl, mediaType } = await resolveThirdParty(platform, resolvedUrl);
 			const bytes = await fetchUrlToBuffer(mediaUrl, MAX_MEDIA_BYTES);
 			log.info({ source: "third-party", mediaType, byteLength: bytes.length }, "Downloaded social media");
 			return { bytes, platform, source: "third-party", mediaType };
@@ -70,7 +80,7 @@ export async function downloadSocialMedia(url: string, logger: Logger): Promise<
 
 			try {
 				const { bytes, mediaType } = await downloadWithYtDlp({
-					url,
+					url: resolvedUrl,
 					platform,
 					maxBytes: MAX_MEDIA_BYTES,
 					playlistItem,
@@ -95,7 +105,7 @@ export async function downloadSocialMedia(url: string, logger: Logger): Promise<
 
 	try {
 		const { bytes, mediaType } = await downloadWithYtDlp({
-			url,
+			url: resolvedUrl,
 			platform,
 			maxBytes: MAX_MEDIA_BYTES,
 			playlistItem,
