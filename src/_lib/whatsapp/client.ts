@@ -43,8 +43,12 @@ export type ReplyHandle = {
 export type Session = {
 	chatId: string;
 	senderId: string;
+	senderName?: string;
+	messageId: string;
+	timestamp: number;
 	isGroup: boolean;
 	mentioned: boolean;
+	quotedFromBot: boolean;
 	reply: ReplyHandle;
 };
 
@@ -150,6 +154,21 @@ function isBotMentioned(socket: WASocket, mentionedJid?: string[] | null): boole
 	const mine = new Set(botIdCandidates(socket));
 
 	return mentionedJid.some((jid) => mine.has(normalizeJid(jid)));
+}
+
+function messageTimestampSeconds(msg: WAMessage): number {
+	const raw = msg.messageTimestamp;
+	const timestamp = typeof raw === "number" ? raw : Number(raw);
+	return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Math.floor(Date.now() / 1000);
+}
+
+function quotedFromBot(socket: WASocket, contextInfo: proto.IContextInfo | undefined | null): boolean {
+	if (!contextInfo?.quotedMessage) return false;
+
+	const participant = contextInfo.participant;
+	if (!participant) return false;
+
+	return botIdCandidates(socket).includes(normalizeJid(participant));
 }
 
 function senderIdFor(msg: WAMessage, chatId: string, isGroup: boolean): string {
@@ -553,8 +572,12 @@ export function createWhatsAppBot({
 			const session: Session = {
 				chatId,
 				senderId,
+				senderName: msg.pushName?.trim() || undefined,
+				messageId: msg.key.id ?? `${chatId}:${messageTimestampSeconds(msg)}:${senderId}`,
+				timestamp: messageTimestampSeconds(msg),
 				isGroup,
 				mentioned,
+				quotedFromBot: quotedFromBot(socket, contextInfo),
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
 
