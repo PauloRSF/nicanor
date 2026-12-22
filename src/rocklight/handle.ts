@@ -42,7 +42,7 @@ export async function handleRocklightGroupMessage(message: InboundMessage): Prom
 		eventsLogger.error(error, "RockLight intake failed");
 	}
 
-	if (!isAddressed({ mentioned: message.mentioned, quotedFromBot: message.quotedFromBot, text: message.text })) {
+	if (!isAddressed({ mentioned: message.mentioned, quotedFromBot: message.quotedFromBot })) {
 		return;
 	}
 

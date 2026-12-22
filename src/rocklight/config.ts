@@ -24,8 +24,8 @@ export type RocklightConfig = {
 };
 
 /**
- * RockLight binds 127.0.0.1:8787. An empty NICANOR_PERSONALITY_GROUPS list
- * means every group, matching the previous allowlist.
+ * RockLight binds 127.0.0.1:8787. NICANOR_PERSONALITY_GROUPS must list the
+ * group JIDs that may send data. An unset or empty list allows none.
  */
 export function loadRocklightConfig(): RocklightConfig | null {
 	const sharedSecret = process.env.ROCKLIGHT_SHARED_SECRET?.trim() ?? "";
@@ -43,6 +43,6 @@ export function loadRocklightConfig(): RocklightConfig | null {
 }
 
 export function isAllowedGroup(config: RocklightConfig, groupId: string): boolean {
-	if (config.allowedGroups.length === 0) return true;
+	if (config.allowedGroups.length === 0) return false;
 	return config.allowedGroups.includes(normalizeJid(groupId));
 }
