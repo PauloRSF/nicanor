@@ -4,6 +4,7 @@ import { type CommandParams, CommandRouter, startsWithCommand } from "../_lib/co
 import { logger } from "../_lib/logger.js";
 import { createWhatsAppBot, type InboundMessage, type QuotedMedia, type Session } from "../_lib/whatsapp/client.js";
 import { closeSentry } from "../instrument.js";
+import { handleRocklightGroupMessage } from "../rocklight/handle.js";
 import { downloadSocialMediaCommand, socialMediaToSticker } from "../social/commands.js";
 import { extractHttpUrl, extractSocialUrl } from "../social/detect.js";
 import {
@@ -123,6 +124,14 @@ async function handleInboundMessage(
 	message: InboundMessage,
 	commandRouter: ReturnType<typeof CommandRouter<Context>>,
 ): Promise<void> {
+	if (message.isGroup) {
+		try {
+			await handleRocklightGroupMessage(message);
+		} catch (error) {
+			logger.error(error, "RockLight group handling failed");
+		}
+	}
+
 	if (!shouldAcceptMessage(message)) return;
 
 	const context = toContext(message);
