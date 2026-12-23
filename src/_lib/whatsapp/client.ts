@@ -51,6 +51,8 @@ export type Session = {
 	isGroup: boolean;
 	mentioned: boolean;
 	quotedFromBot: boolean;
+	/** `@` tokens that tag this bot in message text, such as `@5511...`. */
+	botMentionTags: string[];
 	reply: ReplyHandle;
 };
 
@@ -60,6 +62,7 @@ export type QuotedMedia =
 	| { type: "video"; video: Buffer; circular?: boolean; caption?: string };
 
 export type QuotedMediaRef = {
+	kind: QuotedMedia["type"];
 	download: () => Promise<QuotedMedia | null>;
 };
 
@@ -153,6 +156,17 @@ function botIdCandidates(socket: WASocket): string[] {
 	return [me.id, me.lid, me.phoneNumber].filter((value): value is string => Boolean(value)).map(normalizeJid);
 }
 
+function botMentionTags(socket: WASocket): string[] {
+	const tags = new Set<string>();
+
+	for (const jid of botIdCandidates(socket)) {
+		const user = jid.split("@")[0];
+		if (user) tags.add(`@${user}`);
+	}
+
+	return [...tags];
+}
+
 function isBotMentioned(socket: WASocket, mentionedJid?: string[] | null): boolean {
 	if (!mentionedJid?.length) return false;
 
@@ -229,15 +243,14 @@ function isViewOnceWaMessage(msg: WAMessage): boolean {
 	return isViewOnceMessage(msg.message);
 }
 
-function hasQuotedMediaPayload(raw: proto.IMessage): boolean {
+function quotedMediaKind(raw: proto.IMessage): QuotedMedia["type"] | null {
 	const message = extractMessageContent(raw) ?? raw;
 
-	return Boolean(
-		message.imageMessage ||
-			message.videoMessage ||
-			message.ptvMessage ||
-			(message.documentMessage && isGifDocumentFile(message.documentMessage)),
-	);
+	if (message.imageMessage) return "image";
+	if (message.videoMessage?.gifPlayback === true) return "gif";
+	if (message.videoMessage || message.ptvMessage) return "video";
+	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) return "gif";
+	return null;
 }
 
 async function downloadMediaToBuffer(
@@ -604,6 +617,7 @@ export function createWhatsAppBot({
 				isGroup,
 				mentioned,
 				quotedFromBot: quotedFromBot(socket, contextInfo),
+				botMentionTags: botMentionTags(socket),
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
 
@@ -751,9 +765,11 @@ export function createWhatsAppBot({
 			if (!text) return;
 
 			const quoted = contextInfo?.quotedMessage;
+			const quotedKind = quoted && !isViewOnceMessage(quoted) ? quotedMediaKind(quoted) : null;
 			const quotedMedia: QuotedMediaRef | undefined =
-				quoted && !isViewOnceMessage(quoted) && hasQuotedMediaPayload(quoted)
+				quoted && quotedKind
 					? {
+							kind: quotedKind,
 							download: async () => {
 								const downloaded = await downloadMessageMedia(quoted);
 								return downloaded ? quotedMediaFromDownload(downloaded) : null;
