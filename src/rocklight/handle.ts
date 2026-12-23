@@ -8,6 +8,7 @@ import {
 	requestReply,
 	toRocklightMediaMessage,
 	toRocklightMessage,
+	toRocklightQuotedMessage,
 } from "./client.js";
 import { isAllowedGroup, loadRocklightConfig } from "./config.js";
 import { enqueueIntake } from "./intake-queue.js";
@@ -132,9 +133,11 @@ export async function handleRocklightGroupMessage(message: InboundMessage): Prom
 		return;
 	}
 
+	const quotedMessage = message.quotedMessage ? toRocklightQuotedMessage(message.quotedMessage) : null;
+
 	let replies: string[] | null = null;
 	try {
-		replies = await requestReply(config, payload);
+		replies = await requestReply(config, payload, quotedMessage ?? undefined);
 	} catch (error) {
 		eventsLogger.error(error, "RockLight reply failed");
 		return;
