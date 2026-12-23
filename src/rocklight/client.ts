@@ -26,6 +26,14 @@ export type IntakeResult = {
 	duplicates: number;
 };
 
+export type RocklightQuotedMessage = {
+	id: string;
+	senderId: string;
+	displayName: string;
+	timestamp: number;
+	text: string;
+};
+
 type IdentityInput = {
 	id: string;
 	chatId: string;
@@ -89,6 +97,22 @@ export function toRocklightMediaMessage(
 		...(input.image ? { image: input.image } : {}),
 		...(input.sticker ? { sticker: input.sticker } : {}),
 	};
+}
+
+export function toRocklightQuotedMessage(input: {
+	id: string;
+	senderId: string;
+	displayName: string;
+	timestamp: number;
+	text: string;
+}): RocklightQuotedMessage | null {
+	const id = clip(input.id.trim(), ID_MAX);
+	const senderId = clip(input.senderId.trim(), ID_MAX);
+	const displayName = clip(input.displayName.trim(), DISPLAY_NAME_MAX);
+	const text = clipText(input.text);
+	if (!id || !senderId || !displayName || !text) return null;
+	if (!Number.isFinite(input.timestamp) || input.timestamp <= 0) return null;
+	return { id, senderId, displayName, timestamp: input.timestamp, text };
 }
 
 async function postJson(
@@ -197,7 +221,11 @@ function replyMessageBody(message: RocklightChatMessage): Record<string, unknown
 }
 
 /** Returns reply texts, or null when RockLight says nothing usable. */
-export async function requestReply(config: RocklightConfig, message: RocklightChatMessage): Promise<string[] | null> {
+export async function requestReply(
+	config: RocklightConfig,
+	message: RocklightChatMessage,
+	quotedMessage?: RocklightQuotedMessage,
+): Promise<string[] | null> {
 	const { status, json } = await postJson(
 		config,
 		"/v1/reply",
@@ -205,6 +233,7 @@ export async function requestReply(config: RocklightConfig, message: RocklightCh
 			chatId: message.chatId,
 			message: replyMessageBody(message),
 			recentContext: [],
+			...(quotedMessage ? { quotedMessage } : {}),
 		},
 		config.replyTimeoutMs,
 	);

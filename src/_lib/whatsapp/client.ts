@@ -17,6 +17,7 @@ import PQueue from "p-queue";
 import { logger } from "../logger.js";
 
 const RECENT_OUTBOUND_TTL_MS = 10 * 60 * 1000;
+const RECENT_QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_AUTH_DIR = "auth_info";
 const DEFAULT_MAX_RETRIES = 10;
@@ -51,9 +52,18 @@ export type Session = {
 	isGroup: boolean;
 	mentioned: boolean;
 	quotedFromBot: boolean;
+	quotedMessage?: QuotedChatMessage;
 	/** `@` tokens that tag this bot in message text, such as `@5511...`. */
 	botMentionTags: string[];
 	reply: ReplyHandle;
+};
+
+export type QuotedChatMessage = {
+	id: string;
+	senderId: string;
+	displayName: string;
+	timestamp: number;
+	text: string;
 };
 
 export type QuotedMedia =
@@ -243,6 +253,33 @@ function isViewOnceWaMessage(msg: WAMessage): boolean {
 	return isViewOnceMessage(msg.message);
 }
 
+function quotedTextFrom(raw: proto.IMessage): string | undefined {
+	const message = extractMessageContent(raw) ?? raw;
+	const text = message.conversation ?? message.extendedTextMessage?.text;
+	if (text?.trim()) return text;
+
+	const caption = mediaCaption(message);
+	if (caption?.trim()) return caption;
+
+	if (message.stickerMessage) return "sticker";
+	if (message.audioMessage) return "voice note";
+	if (message.imageMessage) return "image";
+	if (message.videoMessage?.gifPlayback === true) return "gif";
+	if (message.videoMessage || message.ptvMessage) return "video";
+	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) return "gif";
+	return undefined;
+}
+
+function inboundQuoteText(message: InboundMessage): string | undefined {
+	if (message.type === "text") return message.text;
+	if (message.type === "image" || message.type === "gif" || message.type === "video") {
+		return message.caption?.trim() ? message.caption : message.type;
+	}
+	if (message.type === "sticker") return "sticker";
+	if (message.type === "audio") return "voice note";
+	return undefined;
+}
+
 function quotedMediaKind(raw: proto.IMessage): QuotedMedia["type"] | null {
 	const message = extractMessageContent(raw) ?? raw;
 
@@ -429,6 +466,7 @@ export function createWhatsAppBot({
 	const incomingQueuesByJid = new Map<string, PQueue>();
 	const groupCache = new Map<string, GroupMetadata>();
 	const recentOutbound = new Map<string, proto.IMessage>();
+	const recentQuotes = new Map<string, QuotedChatMessage>();
 
 	function incomingQueueFor(jid: string): PQueue {
 		let queue = incomingQueuesByJid.get(jid);
@@ -450,6 +488,48 @@ export function createWhatsAppBot({
 
 		recentOutbound.set(id, message);
 		setTimeout(() => recentOutbound.delete(id), RECENT_OUTBOUND_TTL_MS);
+	}
+
+	function rememberQuote(quote: QuotedChatMessage) {
+		recentQuotes.set(quote.id, quote);
+		setTimeout(() => recentQuotes.delete(quote.id), RECENT_QUOTE_TTL_MS);
+	}
+
+	function botSenderId(socket: WASocket): string | undefined {
+		return socket.user?.id ?? socket.user?.lid ?? socket.user?.phoneNumber ?? undefined;
+	}
+
+	function quotedChatMessage(
+		socket: WASocket,
+		contextInfo: proto.IContextInfo | undefined | null,
+		fallbackTimestamp: number,
+	): QuotedChatMessage | undefined {
+		if (!contextInfo?.quotedMessage || isViewOnceMessage(contextInfo.quotedMessage)) return undefined;
+
+		const id = contextInfo.stanzaId?.trim();
+		if (!id) return undefined;
+
+		const cached = recentQuotes.get(id);
+		if (cached) return cached;
+
+		const participant = contextInfo.participant;
+		const fromBot = quotedFromBot(socket, contextInfo);
+		const senderId = fromBot ? (botSenderId(socket) ?? participant) : participant;
+		if (!senderId) return undefined;
+
+		const outbound = recentOutbound.get(id);
+		const text = quotedTextFrom(outbound ?? contextInfo.quotedMessage);
+		if (!text?.trim()) return undefined;
+
+		const displayName = fromBot ? socket.user?.name?.trim() || senderId : senderId;
+
+		return {
+			id,
+			senderId,
+			displayName,
+			timestamp: fallbackTimestamp,
+			text,
+		};
 	}
 
 	function cacheGroupMetadata(metadata: GroupMetadata) {
@@ -578,6 +658,17 @@ export function createWhatsAppBot({
 	}
 
 	async function deliver(message: InboundMessage): Promise<void> {
+		const text = inboundQuoteText(message);
+		if (text?.trim()) {
+			rememberQuote({
+				id: message.messageId,
+				senderId: message.senderId,
+				displayName: message.senderName?.trim() || message.senderId,
+				timestamp: message.timestamp,
+				text,
+			});
+		}
+
 		const handler = await waitForMessageHandler();
 		await handler(message);
 	}
@@ -617,6 +708,7 @@ export function createWhatsAppBot({
 				isGroup,
 				mentioned,
 				quotedFromBot: quotedFromBot(socket, contextInfo),
+				quotedMessage: quotedChatMessage(socket, contextInfo, messageTimestampSeconds(msg)),
 				botMentionTags: botMentionTags(socket),
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
@@ -924,6 +1016,18 @@ export function createWhatsAppBot({
 			for (const msg of messages) {
 				if (msg.key.fromMe) {
 					rememberOutboundMessage(msg.key, msg.message);
+					const id = msg.key.id;
+					const text = msg.message ? quotedTextFrom(msg.message) : undefined;
+					const senderId = botSenderId(socket);
+					if (id && text?.trim() && senderId) {
+						rememberQuote({
+							id,
+							senderId,
+							displayName: socket.user?.name?.trim() || senderId,
+							timestamp: messageTimestampSeconds(msg),
+							text,
+						});
+					}
 				}
 
 				const jid = getRemoteIncomingJid(msg);
