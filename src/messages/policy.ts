@@ -3,6 +3,7 @@ import type { InboundMessage } from "../_lib/whatsapp/client.js";
 
 type MessageMetadata = Pick<InboundMessage, "type" | "isGroup" | "mentioned" | "quotedFromBot" | "botMentionTags"> & {
 	text?: string;
+	caption?: string;
 	quotedMedia?: { kind: "image" | "gif" | "video" };
 };
 
@@ -48,6 +49,15 @@ export function shouldAcceptMessage(message: MessageMetadata): boolean {
 	}
 
 	if (message.isGroup && !message.mentioned) {
+		return false;
+	}
+
+	if (
+		message.isGroup &&
+		message.type === "image" &&
+		message.mentioned &&
+		!isOnlyOptionalBotTag(message.caption ?? "", message.botMentionTags)
+	) {
 		return false;
 	}
 
