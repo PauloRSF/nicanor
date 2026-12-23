@@ -1,4 +1,5 @@
 import {
+	type Contact,
 	DisconnectReason,
 	downloadContentFromMessage,
 	extractMessageContent,
@@ -15,6 +16,7 @@ import {
 import PQueue from "p-queue";
 
 import { logger } from "../logger.js";
+import { MentionNameIndex, mentionedJidsIncludeBot, normalizeJid } from "./mentions.js";
 
 const RECENT_OUTBOUND_TTL_MS = 10 * 60 * 1000;
 const RECENT_QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -55,6 +57,11 @@ export type Session = {
 	quotedMessage?: QuotedChatMessage;
 	/** `@` tokens that tag this bot in message text, such as `@5511...`. */
 	botMentionTags: string[];
+	/**
+	 * Known display or push names keyed by mention user id (`726491739492`).
+	 * Used only when rewriting text for RockLight. Local routing still sees raw `@` tokens.
+	 */
+	mentionNameByUser: Record<string, string>;
 	reply: ReplyHandle;
 };
 
@@ -149,15 +156,6 @@ function isGroupJid(jid: string): boolean {
 	return jid.endsWith("@g.us");
 }
 
-function normalizeJid(jid: string): string {
-	const at = jid.indexOf("@");
-	if (at < 0) return jid;
-
-	const user = jid.slice(0, at);
-	const server = jid.slice(at + 1);
-	return `${user.split(":")[0]}@${server}`;
-}
-
 function botIdCandidates(socket: WASocket): string[] {
 	const me = socket.user;
 
@@ -178,11 +176,7 @@ function botMentionTags(socket: WASocket): string[] {
 }
 
 function isBotMentioned(socket: WASocket, mentionedJid?: string[] | null): boolean {
-	if (!mentionedJid?.length) return false;
-
-	const mine = new Set(botIdCandidates(socket));
-
-	return mentionedJid.some((jid) => mine.has(normalizeJid(jid)));
+	return mentionedJidsIncludeBot(mentionedJid, botIdCandidates(socket));
 }
 
 function messageTimestampSeconds(msg: WAMessage): number {
@@ -467,6 +461,7 @@ export function createWhatsAppBot({
 	const groupCache = new Map<string, GroupMetadata>();
 	const recentOutbound = new Map<string, proto.IMessage>();
 	const recentQuotes = new Map<string, QuotedChatMessage>();
+	const mentionNames = new MentionNameIndex();
 
 	function incomingQueueFor(jid: string): PQueue {
 		let queue = incomingQueuesByJid.get(jid);
@@ -532,9 +527,33 @@ export function createWhatsAppBot({
 		};
 	}
 
+	function rememberContactNames(contacts: Array<Partial<Contact> | Contact>) {
+		for (const contact of contacts) {
+			mentionNames.remember(contact);
+		}
+	}
+
+	function rememberGroupParticipantNames(metadata: GroupMetadata) {
+		for (const participant of metadata.participants ?? []) {
+			mentionNames.remember(participant);
+		}
+	}
+
+	function mentionNameByUserFor(socket: WASocket, chatId: string, isGroup: boolean): Record<string, string> {
+		if (isGroup) {
+			const metadata = groupCache.get(chatId);
+			if (metadata) rememberGroupParticipantNames(metadata);
+		}
+
+		mentionNames.rememberDisplayName(botIdCandidates(socket), socket.user?.name);
+
+		return mentionNames.snapshot();
+	}
+
 	function cacheGroupMetadata(metadata: GroupMetadata) {
 		if (!metadata.id) return;
 		groupCache.set(metadata.id, metadata);
+		rememberGroupParticipantNames(metadata);
 	}
 
 	async function ensureGroupMetadata(socket: WASocket, jid: string): Promise<void> {
@@ -699,6 +718,13 @@ export function createWhatsAppBot({
 				await ensureGroupMetadata(socket, chatId);
 			}
 
+			mentionNames.rememberPushName(
+				isGroup
+					? [senderId, msg.key.participant, msg.key.participantAlt]
+					: [senderId, msg.key.remoteJid, msg.key.remoteJidAlt],
+				msg.pushName,
+			);
+
 			const session: Session = {
 				chatId,
 				senderId,
@@ -710,6 +736,7 @@ export function createWhatsAppBot({
 				quotedFromBot: quotedFromBot(socket, contextInfo),
 				quotedMessage: quotedChatMessage(socket, contextInfo, messageTimestampSeconds(msg)),
 				botMentionTags: botMentionTags(socket),
+				mentionNameByUser: mentionNameByUserFor(socket, chatId, isGroup),
 				reply: createReplyHandle(chatId, isGroup, msg),
 			};
 
@@ -903,6 +930,9 @@ export function createWhatsAppBot({
 		currentSocket = socket;
 
 		socket.ev.on("creds.update", saveCreds);
+
+		socket.ev.on("contacts.upsert", rememberContactNames);
+		socket.ev.on("contacts.update", rememberContactNames);
 
 		socket.ev.on("groups.upsert", (groups) => {
 			for (const group of groups) {

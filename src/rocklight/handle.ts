@@ -13,6 +13,7 @@ import {
 import { isAllowedGroup, loadRocklightConfig } from "./config.js";
 import { enqueueIntake } from "./intake-queue.js";
 import { prepareAudio, prepareImage, prepareSticker } from "./media.js";
+import { optionalRocklightText, rocklightText } from "./mentions.js";
 
 let loggedMissingConfig = false;
 
@@ -32,12 +33,12 @@ function identityFor(message: InboundMessage) {
 
 function captionOnly(message: InboundMessage, caption: string | undefined): RocklightChatMessage | null {
 	if (!caption?.trim()) return null;
-	return toRocklightMessage({ ...identityFor(message), text: caption });
+	return toRocklightMessage({ ...identityFor(message), text: rocklightText(message, caption) });
 }
 
 async function payloadFor(message: InboundMessage): Promise<RocklightChatMessage | null> {
 	if (message.type === "text") {
-		return toRocklightMessage({ ...identityFor(message), text: message.text });
+		return toRocklightMessage({ ...identityFor(message), text: rocklightText(message, message.text) });
 	}
 
 	if (message.type === "audio") {
@@ -60,7 +61,11 @@ async function payloadFor(message: InboundMessage): Promise<RocklightChatMessage
 			const bytes = message.image ?? (await message.download());
 			const image = await prepareImage(bytes, message.mimeType);
 			if (image) {
-				return toRocklightMediaMessage({ ...identityFor(message), text: message.caption, image });
+				return toRocklightMediaMessage({
+					...identityFor(message),
+					text: optionalRocklightText(message, message.caption),
+					image,
+				});
 			}
 			return captionOnly(message, message.caption);
 		} catch (error) {
@@ -74,7 +79,11 @@ async function payloadFor(message: InboundMessage): Promise<RocklightChatMessage
 			const bytes = message.gif ?? (await message.download());
 			const image = await prepareImage(bytes, message.mimeType ?? "image/gif");
 			if (image) {
-				return toRocklightMediaMessage({ ...identityFor(message), text: message.caption, image });
+				return toRocklightMediaMessage({
+					...identityFor(message),
+					text: optionalRocklightText(message, message.caption),
+					image,
+				});
 			}
 			return captionOnly(message, message.caption);
 		} catch (error) {
@@ -133,7 +142,12 @@ export async function handleRocklightGroupMessage(message: InboundMessage): Prom
 		return;
 	}
 
-	const quotedMessage = message.quotedMessage ? toRocklightQuotedMessage(message.quotedMessage) : null;
+	const quotedMessage = message.quotedMessage
+		? toRocklightQuotedMessage({
+				...message.quotedMessage,
+				text: rocklightText(message, message.quotedMessage.text),
+			})
+		: null;
 
 	let replies: string[] | null = null;
 	try {

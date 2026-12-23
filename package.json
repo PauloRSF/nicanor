@@ -8,6 +8,7 @@
     "format": "biome format --write src/",
     "lint": "biome check src/",
     "lint:fix": "biome check --write src/",
+    "test": "tsx --test src/_lib/whatsapp/mentions.test.ts src/rocklight/mentions.test.ts",
     "db:push": "supabase db push",
     "build": "tsc && node scripts/upload-sourcemaps.mjs",
     "start": "node --env-file=.env --enable-source-maps --import ./dist/instrument.js dist/boot.js",
