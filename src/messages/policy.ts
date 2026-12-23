@@ -57,9 +57,22 @@ export function shouldAcceptMessage(message: MessageMetadata): boolean {
 /**
  * Treat a text reply that quotes media as media, except a DM `!command`,
  * which stays text. Group commands are disabled, so quoted media wins there.
+ * A group reply that tags the bot and also has other text does not turn a
+ * quoted image into a sticker.
  */
 export function shouldTreatQuotedMediaAsMedia(message: Extract<InboundMessage, { type: "text" }>): boolean {
-	return Boolean(message.quotedMedia) && (message.isGroup || !startsWithCommand(message.text));
+	if (!message.quotedMedia) return false;
+
+	if (
+		message.isGroup &&
+		message.quotedMedia.kind === "image" &&
+		message.mentioned &&
+		!isOnlyOptionalBotTag(message.text, message.botMentionTags)
+	) {
+		return false;
+	}
+
+	return message.isGroup || !startsWithCommand(message.text);
 }
 
 /** Group text `!commands` are dropped. */
