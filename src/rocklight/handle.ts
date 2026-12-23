@@ -1,5 +1,6 @@
 import { logger } from "../_lib/logger.js";
 import type { InboundMessage } from "../_lib/whatsapp/client.js";
+import { isBareBotMediaStickerReply } from "../messages/policy.js";
 import { isAddressed } from "./address.js";
 import {
 	intakeMessageWithRetry,
@@ -122,6 +123,10 @@ export async function handleRocklightGroupMessage(message: InboundMessage): Prom
 	const eventsLogger = logger.child({ class: "rocklight", jid: message.chatId, messageId: message.messageId });
 
 	enqueueIntake(() => intakeMessageWithRetry(config, payload));
+
+	if (isBareBotMediaStickerReply(message)) {
+		return;
+	}
 
 	if (!isAddressed({ mentioned: message.mentioned, quotedFromBot: message.quotedFromBot })) {
 		return;
