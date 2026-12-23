@@ -208,6 +208,10 @@ async function handleInboundMessage(
 		return;
 	}
 
+	if (message.type === "audio") {
+		return;
+	}
+
 	if (message.type === "video") {
 		let video: Buffer;
 

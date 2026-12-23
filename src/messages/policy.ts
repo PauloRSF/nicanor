@@ -9,6 +9,10 @@ export function shouldAcceptMessage(message: MessageMetadata): boolean {
 		return !message.isGroup;
 	}
 
+	if (message.type === "audio") {
+		return false;
+	}
+
 	if (message.isGroup && !message.mentioned) {
 		return false;
 	}
