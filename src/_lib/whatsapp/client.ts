@@ -24,12 +24,14 @@ const DEFAULT_BASE_DELAY_MS = 2_000;
 
 const MAX_MEDIA_SIZE_BYTES = {
 	sticker: 2 * 1024 * 1024,
-	image: 4 * 1024 * 1024,
+	// Allow photos above the 4 MiB intake cap so they can be compressed before sending.
+	image: 16 * 1024 * 1024,
 	gif: 8 * 1024 * 1024,
 	video: 16 * 1024 * 1024,
 	ptv: 16 * 1024 * 1024,
 	document: 8 * 1024 * 1024,
-	audio: 1 * 1024 * 1024,
+	// Allow voice notes above the 1 MiB intake cap so oversized notes can be skipped.
+	audio: 4 * 1024 * 1024,
 };
 
 export type ReplyHandle = {
@@ -72,15 +74,17 @@ export type InboundMessage = Session &
 		| {
 				type: "sticker";
 				hasAudio: boolean;
+				mimeType?: string;
 				sticker?: Buffer;
 				audio?: Buffer;
 				download: () => Promise<StickerDownload>;
 		  }
-		| { type: "image"; caption?: string; image?: Buffer; download: () => Promise<Buffer> }
+		| { type: "image"; caption?: string; mimeType?: string; image?: Buffer; download: () => Promise<Buffer> }
 		| {
 				type: "gif";
 				gifInputExt: "mp4" | "gif";
 				caption?: string;
+				mimeType?: string;
 				gif?: Buffer;
 				download: () => Promise<Buffer>;
 		  }
@@ -91,6 +95,7 @@ export type InboundMessage = Session &
 				video?: Buffer;
 				download: () => Promise<Buffer>;
 		  }
+		| { type: "audio"; mimeType?: string; audio?: Buffer; download: () => Promise<Buffer> }
 	);
 
 export type DisconnectedEvent = {
@@ -185,7 +190,8 @@ function getMessageContextInfo(message: proto.IMessage): proto.IContextInfo | un
 		message.videoMessage?.contextInfo ??
 		message.ptvMessage?.contextInfo ??
 		message.documentMessage?.contextInfo ??
-		message.stickerMessage?.contextInfo
+		message.stickerMessage?.contextInfo ??
+		message.audioMessage?.contextInfo
 	);
 }
 
@@ -321,24 +327,34 @@ function quotedMediaFromDownload(media: DownloadedMedia): QuotedMedia {
 }
 
 type ClassifiedMedia =
-	| { type: "sticker"; hasAudio: boolean }
-	| { type: "image"; caption?: string }
-	| { type: "gif"; gifInputExt: "mp4" | "gif"; caption?: string }
-	| { type: "video"; circular?: boolean; caption?: string };
+	| { type: "sticker"; hasAudio: boolean; mimeType?: string }
+	| { type: "image"; caption?: string; mimeType?: string }
+	| { type: "gif"; gifInputExt: "mp4" | "gif"; caption?: string; mimeType?: string }
+	| { type: "video"; circular?: boolean; caption?: string }
+	| { type: "audio"; mimeType?: string };
+
+function optionalMime(value: string | null | undefined): string | undefined {
+	const mime = value?.trim();
+	return mime ? mime : undefined;
+}
 
 function classifyDirectMedia(message: proto.IMessage): ClassifiedMedia | null {
 	if (message.stickerMessage) {
-		return { type: "sticker", hasAudio: Boolean(message.stickerMessage.audioMessage) };
+		return {
+			type: "sticker",
+			hasAudio: Boolean(message.stickerMessage.audioMessage),
+			mimeType: optionalMime(message.stickerMessage.mimetype),
+		};
 	}
 
 	const caption = mediaCaption(message);
 
 	if (message.imageMessage) {
-		return { type: "image", caption };
+		return { type: "image", caption, mimeType: optionalMime(message.imageMessage.mimetype) };
 	}
 
 	if (message.videoMessage?.gifPlayback === true) {
-		return { type: "gif", gifInputExt: "mp4", caption };
+		return { type: "gif", gifInputExt: "mp4", caption, mimeType: optionalMime(message.videoMessage.mimetype) };
 	}
 
 	if (message.videoMessage) {
@@ -350,7 +366,16 @@ function classifyDirectMedia(message: proto.IMessage): ClassifiedMedia | null {
 	}
 
 	if (message.documentMessage && isGifDocumentFile(message.documentMessage)) {
-		return { type: "gif", gifInputExt: "gif", caption };
+		return {
+			type: "gif",
+			gifInputExt: "gif",
+			caption,
+			mimeType: optionalMime(message.documentMessage.mimetype) ?? "image/gif",
+		};
+	}
+
+	if (message.audioMessage) {
+		return { type: "audio", mimeType: optionalMime(message.audioMessage.mimetype) };
 	}
 
 	return null;
@@ -453,6 +478,7 @@ export function createWhatsAppBot({
 			!!message.imageMessage ||
 			!!message.videoMessage ||
 			!!message.ptvMessage ||
+			!!message.audioMessage ||
 			(!!message.documentMessage && isGifDocumentFile(message.documentMessage)) ||
 			!!text ||
 			!!caption
@@ -595,7 +621,13 @@ export function createWhatsAppBot({
 				});
 
 				if (deferMediaDownload) {
-					await deliver({ ...session, type: "sticker", hasAudio: classified.hasAudio, download });
+					await deliver({
+						...session,
+						type: "sticker",
+						hasAudio: classified.hasAudio,
+						mimeType: classified.mimeType,
+						download,
+					});
 					return;
 				}
 
@@ -604,6 +636,7 @@ export function createWhatsAppBot({
 					...session,
 					type: "sticker",
 					hasAudio: classified.hasAudio,
+					mimeType: classified.mimeType,
 					sticker: downloaded.sticker,
 					audio: downloaded.audio,
 					download,
@@ -625,7 +658,13 @@ export function createWhatsAppBot({
 
 				if (classified.type === "image") {
 					if (deferMediaDownload) {
-						await deliver({ ...session, type: "image", caption: classified.caption, download });
+						await deliver({
+							...session,
+							type: "image",
+							caption: classified.caption,
+							mimeType: classified.mimeType,
+							download,
+						});
 						return;
 					}
 
@@ -633,6 +672,7 @@ export function createWhatsAppBot({
 						...session,
 						type: "image",
 						caption: classified.caption,
+						mimeType: classified.mimeType,
 						image: await download(),
 						download,
 					});
@@ -646,6 +686,7 @@ export function createWhatsAppBot({
 							type: "gif",
 							gifInputExt: classified.gifInputExt,
 							caption: classified.caption,
+							mimeType: classified.mimeType,
 							download,
 						});
 						return;
@@ -656,8 +697,30 @@ export function createWhatsAppBot({
 						type: "gif",
 						gifInputExt: classified.gifInputExt,
 						caption: classified.caption,
+						mimeType: classified.mimeType,
 						gif: await download(),
 						download,
+					});
+					return;
+				}
+
+				if (classified.type === "audio") {
+					const audioMessage = message.audioMessage;
+					if (!audioMessage) return;
+
+					const downloadAudio = cachedDownload(() => downloadMediaToBuffer(audioMessage, "audio"));
+
+					if (deferMediaDownload) {
+						await deliver({ ...session, type: "audio", mimeType: classified.mimeType, download: downloadAudio });
+						return;
+					}
+
+					await deliver({
+						...session,
+						type: "audio",
+						mimeType: classified.mimeType,
+						audio: await downloadAudio(),
+						download: downloadAudio,
 					});
 					return;
 				}
